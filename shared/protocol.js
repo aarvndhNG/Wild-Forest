@@ -159,6 +159,8 @@ export const SOCKET_EVENTS = {
   STRUCTURE_PLACE: 'structure:place',
   STRUCTURE_REMOVE: 'structure:remove',
   RESOURCE_HIT: 'resource:hit',
+  MOB_HIT: 'mob:hit',
+  MOB_KILLED: 'mob:killed',
   PING_MARKER: 'world:ping_marker',
   CHAT_MESSAGE: 'chat:message',
   NET_PING: 'net:ping',

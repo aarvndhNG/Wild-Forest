@@ -154,7 +154,9 @@ export function createPhysicsWorld(seed) {
       radius: 0.42 * t.s,
       minY: t.y - 0.5,
       maxY: t.y + 5.5 * t.s,
-      boundRadius: 0.5 * t.s,
+      crownCenterY: t.y + 4.1 * t.s,
+      crownRadius: 2.0 * t.s,
+      boundRadius: 2.1 * t.s,
     });
   }
 
@@ -429,12 +431,28 @@ export function raycastSpringArm(origin, desired, worldSim, steps = 14) {
       break;
     }
 
-    const cols = worldSim.spatial.query(px, pz, 0.4);
+    const cols = worldSim.spatial.query(px, pz, 2.4);
     let hit = false;
     for (const c of cols) {
-      if (py >= c.minY && py <= c.maxY) {
-        if (c.kind === 'cylinder' && Math.hypot(px - c.x, pz - c.z) < c.radius + 0.3) hit = true;
-        else if (c.kind === 'obb' && Math.hypot(px - c.x, pz - c.z) < 0.8) hit = true;
+      if (c.kind === 'cylinder') {
+        if (py >= c.minY && py <= c.maxY && Math.hypot(px - c.x, pz - c.z) < c.radius + 0.35) {
+          hit = true;
+        } else if (c.crownRadius) {
+          const dy = py - c.crownCenterY;
+          if (Math.hypot(px - c.x, dy, pz - c.z) < c.crownRadius) hit = true;
+        }
+      } else if (c.kind === 'ellipsoid' && py >= c.minY && py <= c.maxY + 0.35) {
+        const nx = (px - c.x) / (c.rx + 0.35);
+        const nz = (pz - c.z) / (c.rz + 0.35);
+        if (nx * nx + nz * nz < 1.0) hit = true;
+      } else if (c.kind === 'obb' && py >= c.minY && py <= c.maxY + 0.35) {
+        const dx = px - c.x;
+        const dz = pz - c.z;
+        const cosR = Math.cos(-(c.rotY || 0));
+        const sinR = Math.sin(-(c.rotY || 0));
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+        if (Math.abs(lx) < c.halfW + 0.35 && Math.abs(lz) < c.halfD + 0.35) hit = true;
       }
       if (hit) break;
     }
@@ -612,6 +630,7 @@ export function stepLandVehiclePhysics(v, input, worldSim, weather = 'clear', dt
 
   const nSin = Math.sin(v.rotY);
   const nCos = Math.cos(v.rotY);
+  const isBeached = targetY >= WATER_LEVEL - 0.15;
   const windPushX = weather === 'storm' ? 1.8 : weather === 'rain' ? 0.6 : 0;
   const windPushZ = weather === 'storm' ? 1.1 : 0;
   v.vx = nSin * forwardSpeed + nCos * lateralSpeed;

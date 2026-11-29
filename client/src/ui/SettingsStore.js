@@ -13,6 +13,9 @@ export const DEFAULT_SETTINGS = {
   audio: {
     master: 0.7,
     effects: 0.8,
+    music: 0.45,
+    musicEnabled: true,
+    chat: 0.7,
   },
   gameplay: {
     hungerEnabled: true,

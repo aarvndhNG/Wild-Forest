@@ -60,6 +60,7 @@ The server binds to `0.0.0.0` and prints your machine's local Wi-Fi IPv4 address
 
 ## Assets & Licenses
 - All 3D meshes (humanoid characters, animals, vehicles, trees, rocks, plants, buildings) and procedural textures (terrain detail, wood planks, fern fronds, nametags) are **100% procedurally generated in-engine** using Three.js primitives and Canvas 2D—no external copyrighted assets are used.
+- **Optional Skinned Character (`client/public/models/survivor.glb`)**: You can drop any CC0 glTF/GLB rigged character (e.g. Quaternius / Kenney) with `idle`, `walk`, `run`, `jump`, `fall`, `swim`, `drive`, `attack`, `gather`, `hurt`, `death` clips at `client/public/models/survivor.glb`; `PlayerAvatar.js` will load it via `GLTFLoader` + `AnimationMixer` automatically and fall back to the procedural two-segment rig when absent.
 
 ## Render.com Deployment
 

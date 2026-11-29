@@ -90,6 +90,7 @@
   <!-- Survival HUD -->
   <div id="hud" hidden>
     <div id="low-hp-vignette" class="low-hp-vignette" hidden></div>
+    <div id="damage-dir-indicator" class="damage-dir" hidden></div>
     <div id="reconnect-banner" class="reconnect-banner" hidden>
       <span>Connection lost — reconnecting...</span>
       <button id="btn-reconnect-now" class="btn-mini" type="button">Retry</button>
@@ -113,6 +114,7 @@
       </div>
       <div class="hud-btn-row">
         <button id="btn-players-toggle" class="btn-mini" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-players"/></svg> <span id="hud-player-count">1</span></button>
+        <button id="btn-inv-toggle" class="btn-mini" type="button">Bag (I)</button>
         <button id="btn-ping-marker" class="btn-mini" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-ping"/></svg> Ping (G)</button>
         <button id="btn-craft-toggle" class="btn-mini" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-craft"/></svg> Craft (C)</button>
         <button id="btn-cam-toggle" class="btn-mini" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-cam"/></svg> Cam (V)</button>
@@ -171,6 +173,7 @@
 
         <div id="touch-quick-drawer" class="touch-quick-drawer" hidden>
           <button id="m-q-craft" class="m-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-craft"/></svg><span>Craft</span></button>
+          <button id="m-q-inv" class="m-btn" type="button"><span>Bag</span></button>
           <button id="m-q-ping" class="m-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-ping"/></svg><span>Ping</span></button>
           <button id="m-q-cam" class="m-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-cam"/></svg><span>Cam</span></button>
           <button id="m-q-chat" class="m-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></button>
@@ -238,6 +241,37 @@
         <label class="inline-check"><input id="chk-host-pvp" type="checkbox" /> Allow PvP (Host)</label>
       </div>
       <div id="players-list" class="players-list"></div>
+    </div>
+  </div>
+
+  <!-- Inventory & Chest Storage Modal -->
+  <div id="inventory-overlay" class="overlay" role="dialog" aria-modal="true" aria-label="Inventory and Storage" hidden>
+    <div class="card craft-card">
+      <div class="craft-head">
+        <h2>INVENTORY</h2>
+        <button id="btn-inv-close" class="btn-mini" type="button">✕</button>
+      </div>
+      <p id="inv-tooltip" class="muted" style="margin-bottom:8px">Hover or tap an item to equip or transfer; drag onto hotbar slots.</p>
+      <div id="inv-grid" class="inv-grid"></div>
+      <div id="chest-panel" class="chest-panel" hidden>
+        <div class="divider"><span>STORAGE CHEST</span></div>
+        <div id="chest-grid" class="inv-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pause Menu Modal -->
+  <div id="pause-overlay" class="overlay" role="dialog" aria-modal="true" aria-label="Pause Menu" hidden>
+    <div class="card">
+      <h2>GAME PAUSED</h2>
+      <p id="pause-subtitle" class="muted">Simulation paused</p>
+      <div class="pause-actions">
+        <button id="btn-pause-resume" class="btn btn-primary" type="button">Resume</button>
+        <button id="btn-pause-settings" class="btn btn-secondary" type="button">Settings</button>
+        <button id="btn-pause-controls" class="btn btn-secondary" type="button">Controls</button>
+        <button id="btn-pause-save" class="btn btn-secondary" type="button">Save &amp; Export World</button>
+        <button id="btn-pause-leave" class="btn btn-secondary" type="button">Leave Room</button>
+      </div>
     </div>
   </div>
 

@@ -20,6 +20,7 @@ import { loadSettings } from './ui/SettingsStore.js';
 import { SettingsModal } from './ui/SettingsModal.js';
 import { HudFeedback } from './ui/HudFeedback.js';
 import { LobbyModal } from './ui/LobbyModal.js';
+import { InventoryModal } from './ui/InventoryModal.js';
 import { initOnboarding } from './ui/Onboarding.js';
 import { listSavedWorlds, saveWorldState, deleteSavedWorld, exportWorldJson } from './storage/WorldStorage.js';
 import { GamepadAndTouch } from './input/GamepadAndTouch.js';
@@ -46,6 +47,9 @@ const craftOverlay = document.getElementById('craft-overlay');
 const craftListEl = document.getElementById('craft-list');
 const craftBagSummary = document.getElementById('craft-bag-summary');
 const reconnectBannerEl = document.getElementById('reconnect-banner');
+const pauseOverlay = document.getElementById('pause-overlay');
+const pauseSubtitle = document.getElementById('pause-subtitle');
+const damageDirEl = document.getElementById('damage-dir-indicator');
 const endOverlay = document.getElementById('end-overlay');
 const minimapCanvas = document.getElementById('minimap');
 const minimapCtx = minimapCanvas.getContext('2d');
@@ -107,7 +111,13 @@ function applyAllSettings(s) {
     world.viewDistanceChunks = s.graphics.viewDistance || 3;
     world.setGrassDensity(s.graphics.grassDensity ?? 1.0);
   }
-  sound.setVolumes({ master: s.audio.master, sfx: s.audio.effects });
+  sound.setVolumes({
+    master: s.audio.master,
+    sfx: s.audio.effects,
+    music: s.audio.music,
+    musicEnabled: s.audio.musicEnabled,
+    chat: s.audio.chat,
+  });
   minimapCanvas.hidden = !s.ui.minimap;
   crosshairEl.hidden = !s.ui.crosshair;
   hudFps.parentElement.hidden = !s.network.showPerf;
@@ -279,6 +289,13 @@ let wildlife = null;
 let buildings = null;
 const sound = new SoundManager();
 const staminaRef = { value: 100 };
+let airborneTime = 0;
+let lastAvatarAnim = 'idle';
+let bodyYaw = Math.PI;
+let isPaused = false;
+let hitStopTimer = 0;
+let damageDirTimer = null;
+const stepParticles = [];
 let localVehicleId = null;
 let localSeat = null;
 let socket = null;
@@ -346,11 +363,73 @@ document.getElementById('btn-reconnect-now')?.addEventListener('click', () => {
   }
 });
 
+const inventoryModal = new InventoryModal({
+  getSurvival: () => survival,
+  getSocket: () => socket,
+  renderHotbar: () => renderHotbar(),
+  showToast,
+  playClick: () => sound.playUiClick(),
+});
+
+function setPaused(paused) {
+  isPaused = Boolean(paused);
+  if (pauseOverlay) pauseOverlay.hidden = !isPaused;
+  if (pauseSubtitle) {
+    pauseSubtitle.textContent = socket?.connected ? 'Multiplayer room active (simulation continues)' : 'Simulation paused';
+  }
+  if (isPaused) document.exitPointerLock?.();
+}
+
+document.getElementById('btn-pause-resume')?.addEventListener('click', () => {
+  sound.playUiClick();
+  setPaused(false);
+});
+document.getElementById('btn-pause-settings')?.addEventListener('click', () => {
+  sound.playUiClick();
+  setPaused(false);
+  settingsModal.open('graphics');
+});
+document.getElementById('btn-pause-controls')?.addEventListener('click', () => {
+  sound.playUiClick();
+  setPaused(false);
+  settingsModal.open('controls');
+});
+document.getElementById('btn-pause-save')?.addEventListener('click', () => {
+  sound.playUiClick();
+  const payload = buildWorldSavePayload();
+  if (payload) {
+    saveWorldState(payload);
+    exportWorldJson(payload);
+    showToast('World saved & exported!');
+  }
+});
+document.getElementById('btn-pause-leave')?.addEventListener('click', () => {
+  sound.playUiClick();
+  setPaused(false);
+  socket?.disconnect();
+  socket = null;
+  hud.hidden = true;
+  titleOverlay.hidden = false;
+  controller = null;
+});
+
 window.addEventListener('keydown', (e) => {
+  if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+  if (e.code === 'Tab' && hud && !hud.hidden) {
+    e.preventDefault();
+    lobbyModal.toggle();
+    return;
+  }
+  if (e.code === 'KeyI' && hud && !hud.hidden && survival) {
+    inventoryModal.toggle();
+    return;
+  }
   if (e.code === 'Escape') {
-    if (craftOverlay && !craftOverlay.hidden) craftOverlay.hidden = true;
-    if (lobbyModal.overlay && !lobbyModal.overlay.hidden) lobbyModal.toggle(false);
-    if (!document.getElementById('settings-overlay').hidden) settingsModal.close();
+    if (craftOverlay && !craftOverlay.hidden) { craftOverlay.hidden = true; return; }
+    if (inventoryModal.overlay && !inventoryModal.overlay.hidden) { inventoryModal.close(); return; }
+    if (lobbyModal.overlay && !lobbyModal.overlay.hidden) { lobbyModal.toggle(false); return; }
+    if (!document.getElementById('settings-overlay').hidden) { settingsModal.close(); return; }
+    if (hud && !hud.hidden) setPaused(!isPaused);
   }
 });
 
@@ -370,8 +449,20 @@ function renderHotbar() {
     btn.innerHTML = `<span>${item?.icon || '?'}</span><span class="slot-qty">${qty > 0 ? qty : ''}</span>`;
     btn.title = `${idx + 1}: ${item?.name || itemId}`;
     btn.addEventListener('click', () => {
+      sound.playUiClick();
       survival.selectedSlot = idx;
       renderHotbar();
+    });
+    btn.addEventListener('dragover', (e) => e.preventDefault());
+    btn.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const droppedId = e.dataTransfer?.getData('text/plain');
+      if (droppedId && SURVIVAL_ITEMS[droppedId]) {
+        survival.hotbar[idx] = droppedId;
+        survival.selectedSlot = idx;
+        renderHotbar();
+        showToast(`Assigned ${SURVIVAL_ITEMS[droppedId].name} to slot ${idx + 1}`);
+      }
     });
     hotbarEl.appendChild(btn);
   });
@@ -440,7 +531,12 @@ function startWorld(seed, roomLabel, initialVehicles = null, roomData = null) {
     }
     pendingLoadedSave = null;
   }
-  wildlife = new WildlifeSystem(scene, seed, settings.enemiesEnabled ?? true, settings.difficulty || 'normal');
+  wildlife = new WildlifeSystem(scene, seed, worldSim, {
+    enemiesEnabled: settings.enemiesEnabled ?? true,
+    difficulty: settings.difficulty || 'normal',
+    authoritative: Boolean(roomData),
+  });
+  if (roomData?.mobs) wildlife.syncFromServer(roomData.mobs);
   buildings = new BuildingSystem(scene, worldSim);
   if (roomData?.structures && roomData.structures.length > 0) {
     buildings.syncAll(roomData.structures);
@@ -513,10 +609,24 @@ async function wakeServerAndConnect(actionFn) {
     socket.on(SOCKET_EVENTS.STRUCTURE_REMOVE, ({ id }) => {
       buildings?.removeStructure(id);
     });
+    socket.on(SOCKET_EVENTS.CHEST_INTERACT, ({ structureId, items }) => {
+      const st = buildings?.structures.get(structureId);
+      if (st) st.items = items || {};
+      inventoryModal.syncChest(structureId, items);
+    });
     socket.on(SOCKET_EVENTS.RESOURCE_HIT, ({ id, depleted }) => {
       if (depleted && world && worldSim) {
         world.depleteProp(id);
         worldSim.spatial.remove(id);
+      }
+    });
+    socket.on(SOCKET_EVENTS.MOB_KILLED, ({ kind, killerId }) => {
+      if (killerId === selfId && survival) {
+        survival.hunts += 1;
+        survival.addItem('raw_meat', 2);
+        spawnPickupFly('+2 Raw Meat');
+        showToast(`Hunted ${kind}! +2 Raw Meat`);
+        renderHotbar();
       }
     });
     socket.on(SOCKET_EVENTS.SPEAR_THROW, (data) => {
@@ -524,6 +634,7 @@ async function wakeServerAndConnect(actionFn) {
     });
     socket.on(SOCKET_EVENTS.CHAT_MESSAGE, (msg) => {
       appendChat(msg);
+      sound.playChatChime();
     });
     socket.on(SOCKET_EVENTS.PING_MARKER, (marker) => {
       addPingBeacon(marker);
@@ -564,6 +675,9 @@ async function wakeServerAndConnect(actionFn) {
         }
         vehicles.syncFromRoom(tick.vehicles, localSeat === 'driver' ? selfId : null);
       }
+      if (wildlife && tick.mobs) {
+        wildlife.syncFromServer(tick.mobs);
+      }
       for (const p of tick.players) {
         if (p.id === selfId) {
           if (controller && worldSim && !localVehicleId) {
@@ -581,12 +695,18 @@ async function wakeServerAndConnect(actionFn) {
             currentPos: new THREE.Vector3(p.x, p.y, p.z),
             targetPos: new THREE.Vector3(p.x, p.y, p.z),
             targetRotY: p.rotY,
+            vx: p.vx || 0,
+            vz: p.vz || 0,
+            vehicleId: p.vehicleId || null,
             anim: p.anim,
           };
           remotePlayers.set(p.id, entry);
         }
         entry.targetPos.set(p.x, p.y, p.z);
         entry.targetRotY = p.rotY;
+        entry.vx = p.vx || 0;
+        entry.vz = p.vz || 0;
+        entry.vehicleId = p.vehicleId || null;
         entry.anim = p.anim;
       }
     });
@@ -718,23 +838,40 @@ function performGatherOrAttack() {
   }
 
   // 2. Check wildlife hit
-  const hitAnimal = wildlife.hitNearest(controller.position, dmg);
-  if (hitAnimal) {
-    sound.playHit('meat');
-    if (hitAnimal.killed) {
-      survival.hunts += 1;
-      survival.addItem('raw_meat', 2);
-      spawnPickupFly('+2 Raw Meat');
-      showToast(`Hunted ${hitAnimal.kind}! +2 Raw Meat`);
-      renderHotbar();
-    } else {
-      showToast(`Hit ${hitAnimal.kind} (${hitAnimal.hp} HP left)`);
+  if (wildlife.authoritative && socket?.connected) {
+    const nearMob = wildlife.findNearestMob(controller.position, 4.2);
+    if (nearMob) {
+      sound.playHit('meat');
+      socket.emit(SOCKET_EVENTS.MOB_HIT, { mobId: nearMob.id, damage: dmg });
+      showToast(`Hit ${nearMob.kind}!`);
+      return;
     }
-    return;
+  } else {
+    const hitAnimal = wildlife.hitNearest(controller.position, dmg);
+    if (hitAnimal) {
+      sound.playHit('meat');
+      if (hitAnimal.killed) {
+        survival.hunts += 1;
+        survival.addItem('raw_meat', 2);
+        spawnPickupFly('+2 Raw Meat');
+        showToast(`Hunted ${hitAnimal.kind}! +2 Raw Meat`);
+        renderHotbar();
+      } else {
+        showToast(`Hit ${hitAnimal.kind} (${hitAnimal.hp} HP left)`);
+      }
+      return;
+    }
   }
 
   if (buildings?.toggleNearestDoor(controller.position)) {
     showToast('Toggled Door');
+    return;
+  }
+
+  const nearChest = buildings?.findNearestChest(controller.position);
+  if (nearChest) {
+    sound.playUiClick();
+    inventoryModal.open(nearChest);
     return;
   }
 
@@ -1046,6 +1183,14 @@ renderer.setAnimationLoop(() => {
   const physStartMs = performance.now();
 
   if (controller && world && localAvatar && vehicles) {
+    if (isPaused && !socket?.connected) {
+      renderer.render(scene, camera);
+      return;
+    }
+    if (hitStopTimer > 0) {
+      hitStopTimer = Math.max(0, hitStopTimer - dt);
+      dt = 0.0001;
+    }
     // Remove expired ping beacons
     for (let i = pingBeacons.length - 1; i >= 0; i--) {
       if (now >= pingBeacons[i].expiresAt) {
@@ -1211,23 +1356,95 @@ renderer.setAnimationLoop(() => {
 
     localAvatar.root.visible = controller.cameraMode === 'third' || Boolean(localVehicleId);
     localAvatar.root.position.copy(controller.position);
-    localAvatar.root.rotation.y = activeVehicle ? activeVehicle.mesh.rotation.y : controller.yaw;
+
+    const horizSpeed = Math.hypot(controller.velocity.x, controller.velocity.z);
+    if (activeVehicle) {
+      bodyYaw = activeVehicle.mesh.rotation.y;
+    } else if (controller.cameraMode === 'first' || localAvatar.actionTimer > 0) {
+      bodyYaw = controller.yaw + Math.PI;
+    } else if (horizSpeed > 0.3) {
+      const targetYaw = Math.atan2(controller.velocity.x, controller.velocity.z);
+      let diff = ((targetYaw - bodyYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      const maxStep = 3 * Math.PI * dt; // 540 deg/s max turn rate
+      bodyYaw += Math.max(-maxStep, Math.min(maxStep, diff));
+    }
+    localAvatar.root.rotation.y = bodyYaw;
+
+    if (controller.state.onGround || controller.inWater) {
+      airborneTime = 0;
+    } else {
+      airborneTime += dt;
+    }
     const avatarAnim = (survival && !survival.alive)
       ? 'death'
       : localVehicleId
         ? 'drive'
-        : (!controller.state.grounded && !controller.inWater)
-          ? 'jump'
+        : airborneTime > 0.14
+          ? (controller.velocity.y > 0.5 ? 'jump' : 'fall')
           : controller.anim;
-    localAvatar.updateAnimation(dt, avatarAnim);
+    lastAvatarAnim = avatarAnim;
+    localAvatar.updateAnimation(dt, avatarAnim, {
+      vx: controller.velocity.x,
+      vz: controller.velocity.z,
+      vy: controller.velocity.y,
+      yaw: bodyYaw,
+      cameraYaw: controller.yaw,
+      cameraPitch: controller.pitch,
+      vehicleType: activeVehicle?.type || null,
+      groundSample: (wx, wz) => worldSim.heightfield.sampleHeight(wx, wz),
+    });
 
-    // Surface-based footsteps
+    if (import.meta.env?.DEV || import.meta.env?.MODE === 'test' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      window.__wf_debug = {
+        controllerState: controller.state,
+        avatarAnim: lastAvatarAnim,
+        localVehicleId,
+        vehicles: Array.from(vehicles.vehicles.values()).map((v) => ({
+          id: v.id,
+          type: v.type,
+          x: v.mesh.position.x,
+          y: v.mesh.position.y,
+          z: v.mesh.position.z,
+        })),
+        clockText: document.getElementById('hud-clock')?.textContent || '',
+        moveTo(x, z) {
+          const y = worldSim.heightfield.sampleHeight(x, z) + 0.1;
+          controller.setPosition(x, y, z);
+        },
+      };
+    }
+
+    // Surface-based footsteps & dust/splash particles
+    const curBiome = getBiomeAt(currentSeed, controller.position.x, controller.position.z);
+    sound.updateAmbient(curBiome, weather);
+    sound.updateMusic(dt, worldTime >= 19 || worldTime < 5.5);
+
     if (!localVehicleId && (controller.anim === 'walk' || controller.anim === 'sprint' || controller.anim === 'swim')) {
       stepSoundTimer -= dt;
       if (stepSoundTimer <= 0) {
         stepSoundTimer = controller.anim === 'sprint' ? 0.28 : 0.42;
-        const surface = controller.inWater ? 'water' : getBiomeAt(currentSeed, controller.position.x, controller.position.z);
+        const surface = controller.inWater ? 'water' : curBiome;
         sound.playFootstep(surface);
+        const pGeo = new THREE.SphereGeometry(0.06, 4, 4);
+        const pMat = new THREE.MeshBasicMaterial({ color: controller.inWater ? 0xbae6fd : 0xd6d3d1, transparent: true, opacity: 0.7 });
+        for (let k = 0; k < 3; k++) {
+          const pm = new THREE.Mesh(pGeo, pMat);
+          pm.position.set(controller.position.x + (Math.random() - 0.5) * 0.35, controller.position.y + 0.08, controller.position.z + (Math.random() - 0.5) * 0.35);
+          scene.add(pm);
+          stepParticles.push({ mesh: pm, vy: 1.2 + Math.random() * 0.8, life: 0.38 });
+        }
+      }
+    }
+    for (let i = stepParticles.length - 1; i >= 0; i--) {
+      const pt = stepParticles[i];
+      pt.life -= dt;
+      pt.mesh.position.y += pt.vy * dt;
+      pt.vy -= 4.5 * dt;
+      pt.mesh.scale.setScalar(Math.max(0.05, pt.life / 0.38));
+      if (pt.life <= 0) {
+        scene.remove(pt.mesh);
+        stepParticles.splice(i, 1);
       }
     }
 
@@ -1243,15 +1460,25 @@ renderer.setAnimationLoop(() => {
       const ground = worldSim.heightfield.sampleHeight(sp.x, sp.z);
       let hit = sp.y <= ground || sp.life <= 0;
       if (!hit && wildlife && sp.ownerId === (selfId || 'local')) {
-        const res = wildlife.hitNearest({ x: sp.x, z: sp.z }, 32);
-        if (res) {
-          hit = true;
-          sound.playHit('meat');
-          if (res.killed) {
-            survival.hunts += 1;
-            survival.addItem('raw_meat', 2);
-            showToast(`Spear hunted ${res.kind}! +2 Raw Meat`);
-            renderHotbar();
+        if (wildlife.authoritative && socket?.connected) {
+          const nearMob = wildlife.findNearestMob({ x: sp.x, z: sp.z }, 2.2);
+          if (nearMob) {
+            hit = true;
+            sound.playHit('meat');
+            socket.emit(SOCKET_EVENTS.MOB_HIT, { mobId: nearMob.id, damage: 32 });
+          }
+        } else {
+          const res = wildlife.hitNearest({ x: sp.x, z: sp.z }, 32);
+          if (res) {
+            hit = true;
+            sound.playHit('meat');
+            if (res.killed) {
+              survival.hunts += 1;
+              survival.addItem('raw_meat', 2);
+              spawnPickupFly('+2 Raw Meat');
+              showToast(`Spear hunted ${res.kind}! +2 Raw Meat`);
+              renderHotbar();
+            }
           }
         }
       }
@@ -1287,7 +1514,15 @@ renderer.setAnimationLoop(() => {
         onBoat: activeVehicle?.type === 'boat',
       });
       staminaRef.value = survival.stamina;
-      hudFeedback.updateVitals(survival, userSettings.gameplay.units, () => localAvatar?.triggerAction('hurt'));
+      hudFeedback.updateVitals(survival, userSettings.gameplay.units, () => {
+        localAvatar?.triggerAction('hurt');
+        hitStopTimer = 0.045;
+        if (damageDirEl) {
+          damageDirEl.hidden = false;
+          clearTimeout(damageDirTimer);
+          damageDirTimer = setTimeout(() => { damageDirEl.hidden = true; }, 280);
+        }
+      });
       hudObjective.textContent = survival.getObjectiveText();
 
       if (!survival.alive && endOverlay.hidden) {
@@ -1330,6 +1565,7 @@ renderer.setAnimationLoop(() => {
         jumpPressed: controller.jumpQueued,
         jumpHeld: controller.keys.has(b.jump),
         yaw: activeVehicle ? activeVehicle.mesh.rotation.y : controller.yaw,
+        bodyYaw,
         throttle: forward,
         steer: -strafe,
         boost: controller.keys.has('ShiftLeft') || controller.keys.has('ShiftRight'),
@@ -1355,16 +1591,32 @@ renderer.setAnimationLoop(() => {
     const estServerNow = now + serverTimeOffsetMs;
     for (const [pid, remote] of remotePlayers.entries()) {
       const sampled = snapshotBuffer.sample(`plr_${pid}`, estServerNow);
+      const rVeh = remote.vehicleId ? vehicles.vehicles.get(remote.vehicleId) : null;
+      const dist = remote.currentPos.distanceTo(controller.position);
       if (sampled) {
         remote.currentPos.set(sampled.x, sampled.y, sampled.z);
         remote.avatar.root.position.copy(remote.currentPos);
         remote.avatar.root.rotation.y = sampled.rotY;
-        remote.avatar.updateAnimation(dt, sampled.anim);
+        remote.avatar.updateAnimation(dt, sampled.anim, {
+          vx: sampled.vx || remote.vx || 0,
+          vz: sampled.vz || remote.vz || 0,
+          yaw: sampled.rotY,
+          vehicleType: rVeh?.type || null,
+          groundSample: dist < 28 ? (wx, wz) => worldSim.heightfield.sampleHeight(wx, wz) : null,
+          lowLod: dist > 28,
+        });
       } else {
         remote.currentPos.lerp(remote.targetPos, Math.min(1, dt * 12));
         remote.avatar.root.position.copy(remote.currentPos);
         remote.avatar.root.rotation.y = remote.targetRotY;
-        remote.avatar.updateAnimation(dt, remote.anim);
+        remote.avatar.updateAnimation(dt, remote.anim, {
+          vx: remote.vx || 0,
+          vz: remote.vz || 0,
+          yaw: remote.targetRotY,
+          vehicleType: rVeh?.type || null,
+          groundSample: dist < 28 ? (wx, wz) => worldSim.heightfield.sampleHeight(wx, wz) : null,
+          lowLod: dist > 28,
+        });
       }
     }
   } else {

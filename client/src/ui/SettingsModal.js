@@ -130,6 +130,9 @@ export class SettingsModal {
     } else if (this.activeTab === 'audio') {
       this.addRange('Master Volume', s.audio, 'master', 0, 1, 0.05);
       this.addRange('Effects Volume', s.audio, 'effects', 0, 1, 0.05);
+      this.addToggle('Enable Music', s.audio, 'musicEnabled');
+      this.addRange('Music Volume', s.audio, 'music', 0, 1, 0.05);
+      this.addRange('Chat Ping Volume', s.audio, 'chat', 0, 1, 0.05);
     } else if (this.activeTab === 'gameplay') {
       this.addToggle('Hunger', s.gameplay, 'hungerEnabled');
       this.addToggle('Thirst', s.gameplay, 'thirstEnabled');

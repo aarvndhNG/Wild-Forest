@@ -17,6 +17,7 @@ import {
   stepLandVehiclePhysics,
   stepPlayerPhysics,
 } from '../shared/physics.js';
+import { WildlifeSim } from '../shared/wildlifeSim.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const RECONNECT_GRACE_MS = 30000;
@@ -138,6 +139,10 @@ export class RoomManager {
       password: options.password ? String(options.password).slice(0, 32) : '',
       seed,
       worldSim,
+      wildlife: new WildlifeSim(seed, worldSim, {
+        enemiesEnabled: options.enemiesEnabled ?? modeDefaults.enemiesEnabled,
+        difficulty: ['easy', 'normal', 'hard'].includes(options.difficulty) ? options.difficulty : 'normal',
+      }),
       simTimeSec: 0,
       hostId: socketId,
       mode: modeId,
@@ -522,8 +527,10 @@ export class RoomManager {
             p.y = veh.y + (veh.type === 'boat' ? 0.72 : 0.92);
             p.z = veh.z;
             p.rotY = veh.rotY;
-            p.anim = 'idle';
+            p.anim = 'drive';
           }
+        } else if (p.vehicleId) {
+          p.anim = 'drive';
         } else if (!p.vehicleId) {
           const canSprint = !room.settings.staminaEnabled || p.stamina > 2;
           for (let s = 0; s < 2; s++) {
@@ -532,7 +539,7 @@ export class RoomManager {
           p.x = p.phys.x;
           p.y = p.phys.y;
           p.z = p.phys.z;
-          p.rotY = cmd.yaw;
+          p.rotY = Number.isFinite(cmd.bodyYaw) ? cmd.bodyYaw : cmd.yaw;
           p.anim = p.phys.anim;
 
           if (room.settings.staminaEnabled) {
@@ -559,7 +566,38 @@ export class RoomManager {
       }
 
       room.pingMarkers = room.pingMarkers.filter((m) => now - m.createdAt < 8000);
+      room.wildlife.step(dtSeconds, Array.from(room.players.values()), room.worldTime, (player, dmg) => {
+        player.hp = Math.max(0, player.hp - dmg);
+        if (player.hp <= 0) player.alive = false;
+      });
     }
+  }
+
+  handleMobHit(socketId, mobId, damage) {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return null;
+    const player = room.players.get(socketId);
+    if (!player || !player.alive) return null;
+    const mob = room.wildlife.mobs.find((m) => m.id === mobId);
+    if (!mob || Math.hypot(mob.x - player.x, mob.z - player.z) > 6.5) return null;
+    const clampedDmg = Math.max(1, Math.min(50, Number(damage) || 10));
+    const res = room.wildlife.hitMob(mobId, clampedDmg);
+    return res ? { room, res } : null;
+  }
+
+  handleChestInteract(socketId, { structureId, itemId, delta } = {}) {
+    const room = this.getRoomForSocket(socketId);
+    if (!room || !structureId || !itemId) return null;
+    const player = room.players.get(socketId);
+    if (!player) return null;
+    const chest = room.structures.find((s) => s.id === structureId && s.type === 'chest');
+    if (!chest || Math.hypot(chest.x - player.x, chest.z - player.z) > 5.5) return null;
+    if (!chest.items) chest.items = {};
+    const cur = chest.items[itemId] || 0;
+    const step = delta > 0 ? 1 : -1;
+    if (step < 0 && cur <= 0) return null;
+    chest.items[itemId] = Math.max(0, Math.min(999, cur + step));
+    return { room, chest };
   }
 
   serializeVehicle(v) {
@@ -635,6 +673,7 @@ export class RoomManager {
         pingMs: Math.round(p.pingMs || 0),
       })),
       vehicles: Array.from(room.vehicles.values()).map((v) => this.serializeVehicle(v)),
+      mobs: room.wildlife.serializeMobs(),
       structures: room.structures,
       depletedResources: Array.from(room.depletedResources),
       pingMarkers: room.pingMarkers,

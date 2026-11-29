@@ -269,6 +269,16 @@ export class BuildingSystem {
     return false;
   }
 
+  findNearestChest(pos, maxDist = 4.2) {
+    for (const s of this.structures.values()) {
+      if (s.type === 'chest' && Math.hypot(s.x - pos.x, s.z - pos.z) <= maxDist) {
+        if (!s.items) s.items = { wood: 0, stone: 0 };
+        return s;
+      }
+    }
+    return null;
+  }
+
   update(timeSec) {
     for (const s of this.structures.values()) {
       if (s.type === 'campfire' && s.mesh.userData.flame) {

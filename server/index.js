@@ -224,6 +224,28 @@ export function createWildForestApp() {
       }
     });
 
+    socket.on(SOCKET_EVENTS.CHEST_INTERACT, (payload = {}) => {
+      const out = roomManager.handleChestInteract(socket.id, payload);
+      if (out) {
+        io.to(out.room.code).emit(SOCKET_EVENTS.CHEST_INTERACT, {
+          structureId: out.chest.id,
+          items: out.chest.items,
+        });
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.MOB_HIT, ({ mobId, damage } = {}) => {
+      if (!roomManager.checkRateLimit(socket.id, 'mob', 8, 1000)) return;
+      const out = roomManager.handleMobHit(socket.id, mobId, damage);
+      if (out?.res?.killed) {
+        io.to(out.room.code).emit(SOCKET_EVENTS.MOB_KILLED, {
+          mobId: out.res.id,
+          kind: out.res.kind,
+          killerId: socket.id,
+        });
+      }
+    });
+
     socket.on(SOCKET_EVENTS.SPEAR_THROW, (payload = {}) => {
       if (!roomManager.checkRateLimit(socket.id, 'spear', 4, 1000)) return;
       const room = roomManager.getRoomForSocket(socket.id);
@@ -337,12 +359,14 @@ export function createWildForestApp() {
         alive: p.alive,
       }));
       const vehiclesSnap = Array.from(room.vehicles.values()).map((v) => roomManager.serializeVehicle(v));
+      const mobsSnap = room.wildlife.serializeMobs();
       io.to(room.code).emit(SOCKET_EVENTS.WORLD_TICK, {
         t: serverTime,
         worldTime: Math.round(room.worldTime * 1000) / 1000,
         weather: room.weather,
         players: playersSnap,
         vehicles: vehiclesSnap,
+        mobs: mobsSnap,
       });
     }
   }, SNAPSHOT_MS);

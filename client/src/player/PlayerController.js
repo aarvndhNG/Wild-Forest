@@ -204,18 +204,25 @@ export class PlayerController {
     this.anim = this.state.anim;
 
     const horizSpeed = Math.hypot(this.state.vx, this.state.vz);
-    const targetFov = 64 + Math.min(8, horizSpeed * 0.65);
+    if (this.state.onGround && horizSpeed > 0.3) {
+      this.bobPhase = (this.bobPhase || 0) + dt * horizSpeed * 1.45;
+    } else {
+      this.bobPhase = (this.bobPhase || 0) * 0.9;
+    }
+    const isSprinting = this.anim === 'sprint';
+    const targetFov = 64 + Math.min(8, horizSpeed * 0.65) + (isSprinting ? 5 : 0);
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 8);
     this.camera.updateProjectionMatrix();
 
-    this.updateCamera();
+    this.updateCamera(horizSpeed);
   }
 
-  updateCamera() {
+  updateCamera(horizSpeed = 0) {
+    const bob = this.state.onGround && horizSpeed > 0.3 ? Math.sin(this.bobPhase || 0) * Math.min(0.045, horizSpeed * 0.0045) : 0;
     if (this.cameraMode === 'first') {
-      this.camera.position.set(this.position.x, this.position.y + 1.68, this.position.z);
+      this.camera.position.set(this.position.x, this.position.y + 1.68 + bob, this.position.z);
       const lookX = this.position.x - Math.sin(this.yaw) * Math.cos(this.pitch) * 10;
-      const lookY = this.position.y + 1.68 + Math.sin(this.pitch) * 10;
+      const lookY = this.position.y + 1.68 + bob + Math.sin(this.pitch) * 10;
       const lookZ = this.position.z - Math.cos(this.yaw) * Math.cos(this.pitch) * 10;
       this.camera.lookAt(lookX, lookY, lookZ);
       return;
@@ -225,7 +232,7 @@ export class PlayerController {
     const origin = { x: this.position.x, y: this.position.y + 1.5, z: this.position.z };
     const desired = {
       x: this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch) * dist,
-      y: this.position.y + 2.0 - Math.sin(this.pitch) * dist,
+      y: this.position.y + 2.0 + bob * 0.5 - Math.sin(this.pitch) * dist,
       z: this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch) * dist,
     };
 
