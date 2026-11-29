@@ -26,45 +26,115 @@ function createNametag(name, color) {
     new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false })
   );
   sprite.scale.set(2.4, 0.6, 1);
-  sprite.position.set(0, 2.35, 0);
+  sprite.position.set(0, 2.45, 0);
   return sprite;
 }
 
+// Shared low-poly humanoid geometries (~1,650 tris total per character)
+const SHARED = {
+  torso: new THREE.CapsuleGeometry(0.24, 0.42, 6, 10),
+  pack: new THREE.CapsuleGeometry(0.14, 0.28, 4, 8),
+  neck: new THREE.CylinderGeometry(0.08, 0.1, 0.14, 8),
+  head: new THREE.SphereGeometry(0.21, 12, 10),
+  hair: new THREE.SphereGeometry(0.225, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
+  eye: new THREE.SphereGeometry(0.028, 6, 6),
+  limbUpper: new THREE.CapsuleGeometry(0.08, 0.26, 4, 8),
+  hand: new THREE.SphereGeometry(0.075, 8, 6),
+  legUpper: new THREE.CapsuleGeometry(0.095, 0.34, 4, 8),
+  boot: new THREE.CapsuleGeometry(0.095, 0.14, 4, 8),
+};
+
 /**
- * Procedural 3D survivor character with articulated limbs for walk, sprint, and swim animations.
+ * Stylized-realistic low-poly humanoid survivor with articulated limbs,
+ * backpack, face/hair, boots, and blended animation states.
  */
 export class PlayerAvatar {
   constructor({ name = 'Survivor', color = '#38bdf8', showNametag = false } = {}) {
     this.root = new THREE.Group();
     this.animTime = 0;
 
-    const shirtMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color), roughness: 0.6 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color), roughness: 0.65 });
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.7 });
     const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 });
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.85 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.9 });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
 
     this.bodyGroup = new THREE.Group();
     this.root.add(this.bodyGroup);
 
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.78, 0.36), shirtMat);
-    torso.position.y = 1.15;
+    // Tapered rounded torso + backpack
+    const torso = new THREE.Mesh(SHARED.torso, shirtMat);
+    torso.position.y = 1.16;
+    torso.scale.set(1.1, 1, 0.78);
     torso.castShadow = true;
     this.bodyGroup.add(torso);
 
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), skinMat);
-    head.position.y = 1.78;
-    head.castShadow = true;
-    this.bodyGroup.add(head);
+    const pack = new THREE.Mesh(SHARED.pack, bootMat);
+    pack.position.set(0, 1.18, -0.24);
+    pack.scale.set(1.15, 1, 0.75);
+    pack.castShadow = true;
+    this.bodyGroup.add(pack);
 
-    this.armL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.68, 0.22), shirtMat);
-    this.armL.position.set(-0.46, 1.18, 0);
-    this.armR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.68, 0.22), shirtMat);
-    this.armR.position.set(0.46, 1.18, 0);
+    // Neck + Head + Hair + Eyes
+    const neck = new THREE.Mesh(SHARED.neck, skinMat);
+    neck.position.y = 1.56;
+    this.bodyGroup.add(neck);
+
+    this.headGroup = new THREE.Group();
+    this.headGroup.position.y = 1.76;
+    const head = new THREE.Mesh(SHARED.head, skinMat);
+    head.castShadow = true;
+    const hair = new THREE.Mesh(SHARED.hair, hairMat);
+    hair.position.y = 0.03;
+    hair.rotation.x = -0.15;
+    const eyeL = new THREE.Mesh(SHARED.eye, eyeMat);
+    eyeL.position.set(-0.075, 0.02, 0.185);
+    const eyeR = new THREE.Mesh(SHARED.eye, eyeMat);
+    eyeR.position.set(0.075, 0.02, 0.185);
+    this.headGroup.add(head, hair, eyeL, eyeR);
+    this.bodyGroup.add(this.headGroup);
+
+    // Articulated Arms + Hands
+    this.armL = new THREE.Group();
+    this.armL.position.set(-0.34, 1.42, 0);
+    const armLMesh = new THREE.Mesh(SHARED.limbUpper, shirtMat);
+    armLMesh.position.y = -0.22;
+    armLMesh.castShadow = true;
+    const handL = new THREE.Mesh(SHARED.hand, skinMat);
+    handL.position.y = -0.46;
+    this.armL.add(armLMesh, handL);
+
+    this.armR = new THREE.Group();
+    this.armR.position.set(0.34, 1.42, 0);
+    const armRMesh = new THREE.Mesh(SHARED.limbUpper, shirtMat);
+    armRMesh.position.y = -0.22;
+    armRMesh.castShadow = true;
+    const handR = new THREE.Mesh(SHARED.hand, skinMat);
+    handR.position.y = -0.46;
+    this.armR.add(armRMesh, handR);
     this.bodyGroup.add(this.armL, this.armR);
 
-    this.legL = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.72, 0.26), pantsMat);
-    this.legL.position.set(-0.18, 0.4, 0);
-    this.legR = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.72, 0.26), pantsMat);
-    this.legR.position.set(0.18, 0.4, 0);
+    // Articulated Legs + Boots
+    this.legL = new THREE.Group();
+    this.legL.position.set(-0.14, 0.82, 0);
+    const legLMesh = new THREE.Mesh(SHARED.legUpper, pantsMat);
+    legLMesh.position.y = -0.32;
+    legLMesh.castShadow = true;
+    const bootL = new THREE.Mesh(SHARED.boot, bootMat);
+    bootL.rotation.x = Math.PI / 2;
+    bootL.position.set(0, -0.7, 0.05);
+    this.legL.add(legLMesh, bootL);
+
+    this.legR = new THREE.Group();
+    this.legR.position.set(0.14, 0.82, 0);
+    const legRMesh = new THREE.Mesh(SHARED.legUpper, pantsMat);
+    legRMesh.position.y = -0.32;
+    legRMesh.castShadow = true;
+    const bootR = new THREE.Mesh(SHARED.boot, bootMat);
+    bootR.rotation.x = Math.PI / 2;
+    bootR.position.set(0, -0.7, 0.05);
+    this.legR.add(legRMesh, bootR);
     this.bodyGroup.add(this.legL, this.legR);
 
     if (showNametag) {
@@ -73,29 +143,43 @@ export class PlayerAvatar {
   }
 
   updateAnimation(dt, animState) {
+    const blend = Math.min(1, dt * 12);
+
     if (animState === 'walk' || animState === 'sprint') {
       const rate = animState === 'sprint' ? 13 : 8;
       this.animTime += dt * rate;
-      const swing = Math.sin(this.animTime) * (animState === 'sprint' ? 0.75 : 0.48);
-      this.armL.rotation.x = swing;
-      this.armR.rotation.x = -swing;
-      this.legL.rotation.x = -swing;
-      this.legR.rotation.x = swing;
-      this.bodyGroup.rotation.x = animState === 'sprint' ? 0.14 : 0;
+      const amp = animState === 'sprint' ? 0.78 : 0.48;
+      const swing = Math.sin(this.animTime) * amp;
+      this.armL.rotation.x = THREE.MathUtils.lerp(this.armL.rotation.x, swing, blend);
+      this.armR.rotation.x = THREE.MathUtils.lerp(this.armR.rotation.x, -swing, blend);
+      this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, -swing, blend);
+      this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, swing, blend);
+      this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, animState === 'sprint' ? 0.16 : 0.04, blend);
+      this.bodyGroup.position.y = Math.abs(Math.sin(this.animTime)) * 0.05;
     } else if (animState === 'swim') {
       this.animTime += dt * 7;
-      const stroke = Math.sin(this.animTime) * 0.65;
-      this.bodyGroup.rotation.x = 0.85;
+      const stroke = Math.sin(this.animTime) * 0.7;
+      this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, 0.95, blend);
       this.armL.rotation.x = stroke;
       this.armR.rotation.x = -stroke;
       this.legL.rotation.x = -stroke * 0.5;
       this.legR.rotation.x = stroke * 0.5;
+    } else if (animState === 'drive') {
+      this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, 0.18, blend);
+      this.armL.rotation.x = THREE.MathUtils.lerp(this.armL.rotation.x, -0.75, blend);
+      this.armR.rotation.x = THREE.MathUtils.lerp(this.armR.rotation.x, -0.75, blend);
+      this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, -0.65, blend);
+      this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, -0.65, blend);
     } else {
-      this.bodyGroup.rotation.x = 0;
-      this.armL.rotation.x *= 0.8;
-      this.armR.rotation.x *= 0.8;
-      this.legL.rotation.x *= 0.8;
-      this.legR.rotation.x *= 0.8;
+      // Idle breathing
+      this.animTime += dt * 2.2;
+      const breath = Math.sin(this.animTime) * 0.03;
+      this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, 0, blend);
+      this.bodyGroup.position.y = breath;
+      this.armL.rotation.x = THREE.MathUtils.lerp(this.armL.rotation.x, breath, blend);
+      this.armR.rotation.x = THREE.MathUtils.lerp(this.armR.rotation.x, -breath, blend);
+      this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, 0, blend);
+      this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, 0, blend);
     }
   }
 }

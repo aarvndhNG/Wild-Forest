@@ -1,7 +1,12 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { io } from 'socket.io-client';
 import { ISLAND_RADIUS, SOCKET_EVENTS, VEHICLE_SPECS } from '../../shared/protocol.js';
-import { getTerrainHeight } from '../../shared/worldMath.js';
+import { getBiomeAt, getTerrainHeight, getWorldFeatures } from '../../shared/worldMath.js';
+import { createPhysicsWorld } from '../../shared/physics.js';
 import { WorldGenerator } from './world/WorldGenerator.js';
 import { EnvironmentSystem } from './world/EnvironmentSystem.js';
 import { PlayerAvatar } from './player/PlayerAvatar.js';
@@ -15,6 +20,7 @@ import { loadSettings } from './ui/SettingsStore.js';
 import { SettingsModal } from './ui/SettingsModal.js';
 import { listSavedWorlds, saveWorldState, deleteSavedWorld, exportWorldJson } from './storage/WorldStorage.js';
 import { GamepadAndTouch } from './input/GamepadAndTouch.js';
+import { NetPredictor, SnapshotBuffer } from './network/NetClient.js';
 
 const canvas = document.getElementById('game-canvas');
 const wakeupOverlay = document.getElementById('wakeup-overlay');
@@ -49,11 +55,18 @@ const minimapCtx = minimapCanvas.getContext('2d');
 const chatLog = document.getElementById('chat-log');
 const chatInput = document.getElementById('chat-input');
 const crosshairEl = document.getElementById('crosshair');
+const debugOverlayEl = document.getElementById('debug-overlay');
 const mobileControlsEl = document.getElementById('mobile-controls');
 const savedWorldsListEl = document.getElementById('saved-worlds-list');
 
 const userSettings = loadSettings();
 const inputHelper = new GamepadAndTouch();
+const netPredictor = new NetPredictor();
+const snapshotBuffer = new SnapshotBuffer(100, 150);
+let serverTimeOffsetMs = 0;
+let snapshotCount = 0;
+let snapshotRateHz = 0;
+let lastPhysicsStepMs = 0;
 const pingBeacons = []; // { mesh, x, z, color, expiresAt }
 let currentSeed = 123456;
 let currentMode = 'survival';
@@ -87,29 +100,65 @@ function addPingBeacon(marker) {
 
 function applyAllSettings(s) {
   applyQualityPreset(s.graphics.preset);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, s.graphics.preset === 'low' ? 1 : 1.5) * (s.graphics.renderScale || 1));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, s.graphics.preset === 'low' ? 1 : 1.5) * (s.graphics.renderScale || 1) * dynamicResScale);
   renderer.shadowMap.enabled = Boolean(s.graphics.shadows);
-  if (world) world.viewDistanceChunks = s.graphics.viewDistance || 3;
+  if (world) {
+    world.viewDistanceChunks = s.graphics.viewDistance || 3;
+    world.setGrassDensity(s.graphics.grassDensity ?? 1.0);
+  }
   sound.setVolumes({ master: s.audio.master, sfx: s.audio.effects });
   minimapCanvas.hidden = !s.ui.minimap;
   crosshairEl.hidden = !s.ui.crosshair;
   hudFps.parentElement.hidden = !s.network.showPerf;
-  document.documentElement.style.filter = s.ui.colorblind === 'none' ? '' : 'contrast(1.08) saturate(0.85)';
+  netPredictor.setSimulator({
+    latencyMs: s.network.simLatency,
+    jitterMs: s.network.simJitter,
+    lossPct: s.network.simLoss,
+  });
+  hud.classList.remove('hud-small', 'hud-large');
+  if (s.ui.hudSize === 'small') hud.classList.add('hud-small');
+  if (s.ui.hudSize === 'large') hud.classList.add('hud-large');
+  mobileControlsEl.classList.remove('touch-compact', 'touch-lefty');
+  if (s.controls.touchLayout === 'compact') mobileControlsEl.classList.add('touch-compact');
+  if (s.controls.touchLayout === 'lefty') mobileControlsEl.classList.add('touch-lefty');
+  if (controller) {
+    controller.applyControlSettings({
+      sensitivity: s.controls.sensitivity,
+      invertY: s.controls.invertY,
+      bindings: s.controls.bindings,
+      cameraMode: s.gameplay.cameraMode,
+    });
+  }
+  document.documentElement.style.filter = s.ui.colorblind === 'none' ? '' : `url(#cb-${s.ui.colorblind})`;
+}
+
+function buildWorldSavePayload() {
+  if (!survival || !buildings) return null;
+  return {
+    id: `world_${currentSeed}`,
+    seed: currentSeed,
+    mode: currentMode,
+    worldTime,
+    inventory: { ...survival.inventory },
+    vitals: {
+      hp: survival.hp,
+      hunger: survival.hunger,
+      thirst: survival.thirst,
+      stamina: survival.stamina,
+      temperature: survival.temperature,
+    },
+    structures: Array.from(buildings.structures.values()).map(({ id, type, x, y, z, rotY }) => ({ id, type, x, y, z, rotY })),
+    vehicles: vehicles ? Array.from(vehicles.vehicles.values()).map(({ id, type, x, y, z, rotY, fuel, hp }) => ({ id, type, x, y, z, rotY, fuel, hp })) : [],
+  };
 }
 
 const settingsModal = new SettingsModal(
   userSettings,
   applyAllSettings,
-  () => {
-    if (!survival || !buildings) return;
-    const payload = {
-      id: `world_${currentSeed}`,
-      seed: currentSeed,
-      mode: currentMode,
-      inventory: survival.inventory,
-      structures: Array.from(buildings.structures.values()).map(({ id, type, x, y, z, rotY }) => ({ id, type, x, y, z, rotY })),
-    };
-    saveWorldState(payload);
+  async () => {
+    const payload = buildWorldSavePayload();
+    if (!payload) return;
+    await saveWorldState(payload);
     exportWorldJson(payload);
     showToast('World saved & exported!');
   }
@@ -118,8 +167,10 @@ const settingsModal = new SettingsModal(
 document.getElementById('btn-open-settings-title').addEventListener('click', () => settingsModal.open());
 document.getElementById('btn-settings-toggle').addEventListener('click', () => settingsModal.open());
 
-function renderSavedWorlds() {
-  const list = listSavedWorlds();
+let pendingLoadedSave = null;
+
+async function renderSavedWorlds() {
+  const list = await listSavedWorlds();
   savedWorldsListEl.innerHTML = '';
   if (list.length === 0) {
     savedWorldsListEl.innerHTML = '<span class="muted" style="margin:0">No saved worlds yet.</span>';
@@ -138,10 +189,21 @@ function renderSavedWorlds() {
     loadBtn.textContent = 'Load';
     loadBtn.addEventListener('click', () => {
       const name = document.getElementById('input-name').value.trim() || 'Survivor';
+      pendingLoadedSave = w;
       wakeServerAndConnect(() => {
         socket.emit(SOCKET_EVENTS.CREATE_ROOM, {
           name,
-          options: { seed: w.seed, mode: w.mode, savedStructures: w.structures },
+          options: {
+            seed: w.seed,
+            mode: w.mode,
+            worldTime: w.worldTime,
+            savedStructures: w.structures,
+            savedVehicles: w.vehicles,
+            depletedResources: w.depletedResources,
+            ...userSettings.gameplay,
+            pvp: document.getElementById('chk-pvp').checked || userSettings.gameplay.pvp,
+            password: document.getElementById('input-room-pass').value,
+          },
         });
       });
     });
@@ -149,8 +211,8 @@ function renderSavedWorlds() {
     delBtn.type = 'button';
     delBtn.className = 'btn-mini';
     delBtn.textContent = 'Del';
-    delBtn.addEventListener('click', () => {
-      deleteSavedWorld(w.id);
+    delBtn.addEventListener('click', async () => {
+      await deleteSavedWorld(w.id);
       renderSavedWorlds();
     });
     btns.append(loadBtn, delBtn);
@@ -169,7 +231,7 @@ document.getElementById('file-import-world').addEventListener('change', async (e
   try {
     const data = JSON.parse(await file.text());
     if (data.seed) {
-      saveWorldState({ ...data, id: data.id || `world_${data.seed}` });
+      await saveWorldState({ ...data, id: data.id || `world_${data.seed}` });
       renderSavedWorlds();
     }
   } catch {
@@ -188,7 +250,15 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.15, 550);
 const env = new EnvironmentSystem(scene);
 
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.35, 0.4, 0.85);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+let dynamicResScale = 1.0;
+
 let world = null;
+let worldSim = null;
 let controller = null;
 let localAvatar = null;
 let vehicles = null;
@@ -228,6 +298,8 @@ function applyQualityPreset(preset) {
     renderer.shadowMap.enabled = true;
     if (world) world.viewDistanceChunks = effective === 'ultra' ? 4 : 3;
   }
+  world?.setQualityProfile(effective);
+  env?.setQualityProfile(effective);
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 
@@ -235,6 +307,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
 });
 
 function showToast(msg) {
@@ -303,28 +376,48 @@ function startWorld(seed, roomLabel, initialVehicles = null, roomData = null) {
   currentRoomCode = roomLabel;
 
   world = new WorldGenerator(scene, seed);
+  worldSim = createPhysicsWorld(seed);
+  controller = new PlayerController(camera, canvas, seed, worldSim);
   applyAllSettings(userSettings);
-
-  controller = new PlayerController(camera, canvas, seed);
   localAvatar = new PlayerAvatar({ showNametag: false });
   scene.add(localAvatar.root);
 
   survival = new SurvivalSystem(modeId, settings);
+  if (pendingLoadedSave) {
+    if (pendingLoadedSave.inventory) survival.inventory = { ...pendingLoadedSave.inventory };
+    if (pendingLoadedSave.vitals) {
+      survival.hp = pendingLoadedSave.vitals.hp ?? 100;
+      survival.hunger = pendingLoadedSave.vitals.hunger ?? 100;
+      survival.thirst = pendingLoadedSave.vitals.thirst ?? 100;
+      survival.stamina = pendingLoadedSave.vitals.stamina ?? 100;
+      survival.temperature = pendingLoadedSave.vitals.temperature ?? 37.0;
+    }
+    pendingLoadedSave = null;
+  }
   wildlife = new WildlifeSystem(scene, seed, settings.enemiesEnabled ?? true, settings.difficulty || 'normal');
-  buildings = new BuildingSystem(scene);
-  if (roomData?.structures) buildings.syncAll(roomData.structures);
-  else {
+  buildings = new BuildingSystem(scene, worldSim);
+  if (roomData?.structures && roomData.structures.length > 0) {
+    buildings.syncAll(roomData.structures);
+  } else if (!roomData) {
     buildings.addStructure({ id: 'base_fire', type: 'campfire', x: 0, y: getTerrainHeight(seed, 0, -4), z: -4, rotY: 0 });
   }
 
-  vehicles = new VehicleSystem(scene, seed);
+  if (roomData?.depletedResources) {
+    for (const resId of roomData.depletedResources) {
+      world.depleteProp(resId);
+      worldSim.spatial.remove(resId);
+    }
+  }
+
+  vehicles = new VehicleSystem(scene, seed, worldSim);
   if (initialVehicles) {
     vehicles.syncFromRoom(initialVehicles, selfId);
   } else {
+    const f = getWorldFeatures(seed);
     vehicles.syncFromRoom([
-      { id: 'veh_motorbike_1', type: 'motorbike', x: 6, y: getTerrainHeight(seed, 6, 6), z: 6, rotY: 0, fuel: 100, hp: 100, driverId: null, passengerId: null },
-      { id: 'veh_bicycle_1', type: 'bicycle', x: -6, y: getTerrainHeight(seed, -6, 5), z: 5, rotY: 0.4, fuel: 100, hp: 100, driverId: null, passengerId: null },
-      { id: 'veh_boat_1', type: 'boat', x: 35, y: 0.1, z: -18, rotY: Math.PI, fuel: 100, hp: 100, driverId: null, passengerId: null },
+      { id: 'veh_motorbike_1', type: 'motorbike', x: f.bikeSpawn.x, y: getTerrainHeight(seed, f.bikeSpawn.x, f.bikeSpawn.z), z: f.bikeSpawn.z, rotY: 0, fuel: 100, hp: 100, driverId: null, passengerId: null },
+      { id: 'veh_bicycle_1', type: 'bicycle', x: f.cycleSpawn.x, y: getTerrainHeight(seed, f.cycleSpawn.x, f.cycleSpawn.z), z: f.cycleSpawn.z, rotY: 0.4, fuel: 100, hp: 100, driverId: null, passengerId: null },
+      { id: 'veh_boat_1', type: 'boat', x: f.boatSpawn.x, y: 0.1, z: f.boatSpawn.z, rotY: Math.PI, fuel: 100, hp: 100, driverId: null, passengerId: null },
     ], 'local');
   }
   renderHotbar();
@@ -360,11 +453,23 @@ async function wakeServerAndConnect(actionFn) {
     socket.on(SOCKET_EVENTS.STRUCTURE_REMOVE, ({ id }) => {
       buildings?.removeStructure(id);
     });
+    socket.on(SOCKET_EVENTS.RESOURCE_HIT, ({ id, depleted }) => {
+      if (depleted && world && worldSim) {
+        world.depleteProp(id);
+        worldSim.spatial.remove(id);
+      }
+    });
+    socket.on(SOCKET_EVENTS.SPEAR_THROW, (data) => {
+      spawnSpearProjectile(data);
+    });
     socket.on(SOCKET_EVENTS.CHAT_MESSAGE, (msg) => {
       appendChat(msg);
     });
     socket.on(SOCKET_EVENTS.PING_MARKER, (marker) => {
       addPingBeacon(marker);
+    });
+    socket.on(SOCKET_EVENTS.PLAYER_CORRECTION, ({ x, y, z }) => {
+      controller?.setPosition(x, y, z);
     });
     socket.on(SOCKET_EVENTS.ROOM_STATE, (room) => {
       if (!vehicles) return;
@@ -381,13 +486,29 @@ async function wakeServerAndConnect(actionFn) {
       titleError.hidden = false;
     });
     socket.on(SOCKET_EVENTS.WORLD_TICK, (tick) => {
+      snapshotCount += 1;
+      if (tick.t) {
+        serverTimeOffsetMs = tick.t - performance.now();
+      }
       worldTime = tick.worldTime;
       weather = tick.weather;
+      const snapT = tick.t || performance.now();
       if (vehicles && tick.vehicles) {
+        for (const v of tick.vehicles) {
+          if (v.driverId !== selfId) {
+            snapshotBuffer.push(`veh_${v.id}`, snapT, v);
+          }
+        }
         vehicles.syncFromRoom(tick.vehicles, localSeat === 'driver' ? selfId : null);
       }
       for (const p of tick.players) {
-        if (p.id === selfId) continue;
+        if (p.id === selfId) {
+          if (controller && worldSim && !localVehicleId) {
+            netPredictor.reconcile(p, controller.state, worldSim);
+          }
+          continue;
+        }
+        snapshotBuffer.push(`plr_${p.id}`, snapT, p);
         let entry = remotePlayers.get(p.id);
         if (!entry) {
           const avatar = new PlayerAvatar({ name: p.name, color: p.color, showNametag: true });
@@ -420,8 +541,25 @@ async function wakeServerAndConnect(actionFn) {
 document.getElementById('btn-create').addEventListener('click', () => {
   const name = document.getElementById('input-name').value.trim() || 'Survivor';
   const mode = document.getElementById('select-mode').value;
+  const password = document.getElementById('input-room-pass').value;
+  const pvp = document.getElementById('chk-pvp').checked || userSettings.gameplay.pvp;
   wakeServerAndConnect(() => {
-    socket.emit(SOCKET_EVENTS.CREATE_ROOM, { name, options: { mode } });
+    socket.emit(SOCKET_EVENTS.CREATE_ROOM, {
+      name,
+      options: {
+        mode,
+        password,
+        pvp,
+        difficulty: userSettings.gameplay.difficulty,
+        dayLengthSeconds: userSettings.gameplay.dayLengthSeconds,
+        hungerEnabled: userSettings.gameplay.hungerEnabled,
+        thirstEnabled: userSettings.gameplay.thirstEnabled,
+        temperatureEnabled: userSettings.gameplay.temperatureEnabled,
+        staminaEnabled: userSettings.gameplay.staminaEnabled,
+        enemiesEnabled: userSettings.gameplay.enemiesEnabled,
+        loseItemsOnDeath: userSettings.gameplay.loseItemsOnDeath,
+      },
+    });
   });
 });
 
@@ -458,16 +596,60 @@ document.getElementById('btn-craft-close').addEventListener('click', () => {
 document.getElementById('btn-respawn').addEventListener('click', () => {
   if (!survival || !controller) return;
   if (survival.respawn()) {
-    controller.position.set(0, getTerrainHeight(controller.seed, 0, 0), 0);
+    controller.setPosition(0, getTerrainHeight(controller.seed, 0, 0), 0);
+    if (socket?.connected) socket.emit(SOCKET_EVENTS.PLAYER_RESPAWN);
     endOverlay.hidden = true;
     renderHotbar();
   }
 });
 
+const resourceHpMap = new Map();
+const activeSpears = [];
+
+function spawnSpearProjectile({ ownerId, x, y, z, yaw, pitch }) {
+  const mesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.05, 0.05, 1.8, 6),
+    new THREE.MeshStandardMaterial({ color: 0xd97706 })
+  );
+  mesh.rotation.x = Math.PI / 2;
+  const g = new THREE.Group();
+  g.add(mesh);
+  g.position.set(x, y, z);
+  g.rotation.y = yaw;
+  scene.add(g);
+
+  const speed = 26;
+  activeSpears.push({
+    ownerId,
+    mesh: g,
+    x,
+    y,
+    z,
+    vx: -Math.sin(yaw) * Math.cos(pitch) * speed,
+    vy: Math.sin(pitch) * speed + 4.5,
+    vz: -Math.cos(yaw) * Math.cos(pitch) * speed,
+    life: 2.5,
+  });
+  sound.playThrow();
+}
+
 function performGatherOrAttack() {
   if (!survival || !controller || !wildlife) return;
   const equipped = survival.getEquippedItem();
   const dmg = equipped === 'spear' ? 28 : equipped === 'axe' ? 18 : 10;
+
+  // 1. Check PvP melee hit on nearby remote players
+  for (const [pid, remote] of remotePlayers.entries()) {
+    if (Math.hypot(remote.currentPos.x - controller.position.x, remote.currentPos.z - controller.position.z) < 3.6) {
+      if (socket?.connected) {
+        socket.emit(SOCKET_EVENTS.PLAYER_MELEE, { targetId: pid, rewindMs: 120 });
+      }
+      sound.playHit('meat');
+      return;
+    }
+  }
+
+  // 2. Check wildlife hit
   const hitAnimal = wildlife.hitNearest(controller.position, dmg);
   if (hitAnimal) {
     sound.playHit('meat');
@@ -488,29 +670,58 @@ function performGatherOrAttack() {
   }
 
   if (survival.drinkNearWater(controller.position, controller.seed)) {
+    sound.playFootstep('water');
     showToast('Drank fresh water (+35 Thirst)');
     return;
   }
 
-  // Gather nearby wood, stone, or plants/berries
-  const roll = Math.random();
-  if (roll < 0.45) {
-    const qty = equipped === 'axe' ? 2 : 1;
-    survival.addItem('wood', qty);
-    sound.playHit('wood');
-    showToast(`Gathered +${qty} Wood`);
-  } else if (roll < 0.75) {
-    const qty = equipped === 'pick' ? 2 : 1;
-    survival.addItem('stone', qty);
-    sound.playHit('rock');
-    showToast(`Mined +${qty} Stone`);
-  } else {
-    survival.addItem('berry', 1);
-    survival.addItem('plant', 1);
-    sound.playHit('wood');
-    showToast('Foraged +1 Berries & +1 Herbs');
+  // 3. Query real tree/rock resource nodes from SpatialHash
+  if (worldSim && world) {
+    const nearby = worldSim.spatial.query(controller.position.x, controller.position.z, 4.5);
+    let target = null;
+    let bestD = 4.5;
+    for (const col of nearby) {
+      if (col.kind === 'cylinder' || col.kind === 'ellipsoid') {
+        const d = Math.hypot(col.x - controller.position.x, col.z - controller.position.z);
+        if (d < bestD) {
+          bestD = d;
+          target = col;
+        }
+      }
+    }
+
+    if (target) {
+      const isTree = target.kind === 'cylinder';
+      const maxHp = isTree ? 3 : 4;
+      const toolDmg = isTree ? (equipped === 'axe' ? 2 : 1) : (equipped === 'pick' ? 2 : 1);
+      const curHp = resourceHpMap.get(target.id) ?? maxHp;
+      const nextHp = Math.max(0, curHp - toolDmg);
+      resourceHpMap.set(target.id, nextHp);
+
+      sound.playHit(isTree ? 'wood' : 'rock');
+      if (nextHp === 0) {
+        world.depleteProp(target.id);
+        worldSim.spatial.remove(target.id);
+        if (isTree) {
+          survival.addItem('wood', 3);
+          survival.addItem('plant', 1);
+          showToast('Tree felled! +3 Wood, +1 Herbs');
+        } else {
+          survival.addItem('stone', 3);
+          showToast('Rock mined! +3 Stone');
+        }
+        if (socket?.connected) {
+          socket.emit(SOCKET_EVENTS.RESOURCE_HIT, { id: target.id, depleted: true });
+        }
+        renderHotbar();
+      } else {
+        showToast(`${isTree ? 'Tree' : 'Rock'} HP: ${nextHp}/${maxHp}`);
+      }
+      return;
+    }
   }
-  renderHotbar();
+
+  showToast('Move closer to a tree, rock, animal, or water');
 }
 
 chatInput.addEventListener('keydown', (e) => {
@@ -545,43 +756,73 @@ document.getElementById('m-btn-use')?.addEventListener('pointerdown', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'F3') {
+    e.preventDefault();
+    debugOverlayEl.hidden = !debugOverlayEl.hidden;
+    return;
+  }
   if (!controller || !vehicles || document.activeElement === chatInput) return;
-  if (e.code === 'KeyG') dropPingMarker();
+  const b = userSettings.controls.bindings;
+  if (e.code === b.ping) dropPingMarker();
   if (e.code >= 'Digit1' && e.code <= 'Digit6' && survival) {
     survival.selectedSlot = Number(e.code.slice(5)) - 1;
     renderHotbar();
   }
-  if (e.code === 'KeyC' && survival) {
+  if (e.code === b.craft && survival) {
     craftOverlay.hidden = !craftOverlay.hidden;
     if (!craftOverlay.hidden) {
       document.exitPointerLock?.();
       renderCraftingMenu();
     }
   }
-  if (e.code === 'KeyE') {
+  if (e.code === b.interact) {
     performGatherOrAttack();
   }
-  if (e.code === 'KeyQ' && survival && buildings) {
+  if (e.code === 'KeyT' && survival && controller) {
+    if ((survival.inventory.spear || 0) > 0) {
+      const payload = {
+        ownerId: selfId || 'local',
+        x: controller.position.x,
+        y: controller.position.y + 1.4,
+        z: controller.position.z,
+        yaw: controller.yaw,
+        pitch: controller.pitch,
+      };
+      if (socket?.connected) socket.emit(SOCKET_EVENTS.SPEAR_THROW, payload);
+      else spawnSpearProjectile(payload);
+    }
+  }
+  if (e.code === b.use && survival && buildings) {
     const activeVeh = localVehicleId ? vehicles.vehicles.get(localVehicleId) : null;
     const nearFire = buildings.isNearCampfire(controller.position);
     const res = survival.useSelected(controller.position, controller.seed, nearFire, activeVeh, (placeType) => {
-      const px = controller.position.x - Math.sin(controller.yaw) * 3.2;
-      const pz = controller.position.z - Math.cos(controller.yaw) * 3.2;
+      const rawX = controller.position.x - Math.sin(controller.yaw) * 3.6;
+      const rawZ = controller.position.z - Math.cos(controller.yaw) * 3.6;
+      const px = Math.round(rawX / 3.6) * 3.6;
+      const pz = Math.round(rawZ / 3.6) * 3.6;
+      const normal = worldSim.heightfield.sampleNormal(px, pz);
+      if (normal.y < 0.78) {
+        survival.addItem(placeType, 1);
+        showToast('Slope too steep to build here!');
+        return;
+      }
       const structure = {
-        id: `local_${Date.now()}`,
         type: placeType,
         x: px,
-        y: getTerrainHeight(controller.seed, px, pz),
+        y: worldSim.heightfield.sampleHeight(px, pz),
         z: pz,
-        rotY: controller.yaw,
+        rotY: Math.round(controller.yaw / (Math.PI / 2)) * (Math.PI / 2),
       };
-      buildings.addStructure(structure);
-      if (socket?.connected) socket.emit(SOCKET_EVENTS.STRUCTURE_PLACE, structure);
+      if (socket?.connected) {
+        socket.emit(SOCKET_EVENTS.STRUCTURE_PLACE, structure);
+      } else {
+        buildings.addStructure({ ...structure, id: `local_${Date.now()}` });
+      }
     });
     if (res.msg) showToast(res.msg);
     renderHotbar();
   }
-  if (e.code === 'KeyF') {
+  if (e.code === b.vehicle) {
     sound.init();
     if (socket?.connected) {
       const targetId = localVehicleId || vehicles.findNearestVehicle(controller.position)?.id;
@@ -603,6 +844,10 @@ window.addEventListener('keydown', (e) => {
         }
       }
     }
+  }
+  if (e.code === 'KeyR' && localVehicleId && vehicles) {
+    vehicles.resetFlipped(localVehicleId);
+    showToast('Vehicle uprighted!');
   }
   if (e.code === 'KeyH' && localVehicleId) {
     const v = vehicles.vehicles.get(localVehicleId);
@@ -660,18 +905,38 @@ function drawMinimap() {
   minimapCtx.fill();
 }
 
+let lastAutosaveAt = 0;
+let lastRenderAt = 0;
+let stepSoundTimer = 0;
+
 renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const cap = Number(userSettings.graphics.fpsCap) || 0;
+  if (cap > 0 && now - lastRenderAt < 1000 / cap) return;
+  lastRenderAt = now;
+
   timer.update();
   const dt = Math.min(Math.max(timer.getDelta(), 0), 0.1);
-  const now = performance.now();
 
   fpsFrames += 1;
   fpsTime += dt;
   if (fpsTime >= 0.5) {
-    hudFps.textContent = `${Math.round(fpsFrames / fpsTime)} FPS`;
+    const fps = Math.round(fpsFrames / fpsTime);
+    hudFps.textContent = `${fps} FPS`;
+    snapshotRateHz = Math.round(snapshotCount / fpsTime);
+    snapshotCount = 0;
     fpsFrames = 0;
     fpsTime = 0;
+
+    // Dynamic resolution scaling to keep target FPS smooth
+    const targetFps = currentQuality === 'low' ? 28 : 45;
+    if (fps < targetFps && dynamicResScale > 0.65) {
+      dynamicResScale = Math.max(0.65, Number((dynamicResScale - 0.1).toFixed(2)));
+      applyAllSettings(userSettings);
+    }
   }
+
+  const physStartMs = performance.now();
 
   if (controller && world && localAvatar && vehicles) {
     // Remove expired ping beacons
@@ -703,22 +968,31 @@ renderer.setAnimationLoop(() => {
     let activeVehicle = localVehicleId ? vehicles.vehicles.get(localVehicleId) : null;
 
     if (activeVehicle && localSeat === 'driver') {
-      const driveInfo = vehicles.stepLocalDriving(dt, localVehicleId, controller.keys, weather, staminaRef);
+      const driveInfo = vehicles.stepLocalDriving(dt, localVehicleId, controller.keys, weather, staminaRef, (crashDmg) => {
+        if (survival && survival.alive) {
+          survival.hp = Math.max(0, survival.hp - crashDmg);
+          if (survival.hp <= 0) survival.alive = false;
+          showToast(`Crash! (-${crashDmg} HP)`);
+        }
+      });
       const seatPos = vehicles.getSeatWorldPosition(localVehicleId, 'driver');
-      if (seatPos) controller.position.copy(seatPos);
+      if (seatPos) controller.setPosition(seatPos.x, seatPos.y, seatPos.z);
       controller.yaw = activeVehicle.mesh.rotation.y;
       controller.updateVehicleCamera(activeVehicle.mesh, activeVehicle.type, driveInfo.speed, driveInfo.boosting, dt);
 
       const spec = VEHICLE_SPECS[activeVehicle.type];
-      sound.updateEngine(activeVehicle.type, driveInfo.speed / spec.maxSpeed, true);
+      sound.updateEngine(activeVehicle.type, driveInfo.rpm, true);
       hudVehicle.hidden = false;
       hudVehName.textContent = spec.label.toUpperCase();
-      hudVehSpeed.textContent = `${Math.round(Math.abs(driveInfo.speed) * 3.6)} km/h`;
+      const speedVal = userSettings.gameplay.units === 'imperial'
+        ? `${Math.round(Math.abs(driveInfo.speed) * 2.23694)} mph`
+        : `${Math.round(Math.abs(driveInfo.speed) * 3.6)} km/h`;
+      hudVehSpeed.textContent = speedVal;
       hudVehFuel.textContent = spec.usesFuel ? `Fuel ${Math.round(activeVehicle.fuel)}%` : `Stamina ${Math.round(staminaRef.value)}%`;
       interactPrompt.hidden = true;
     } else if (activeVehicle && localSeat === 'passenger') {
       const seatPos = vehicles.getSeatWorldPosition(localVehicleId, 'passenger');
-      if (seatPos) controller.position.copy(seatPos);
+      if (seatPos) controller.setPosition(seatPos.x, seatPos.y, seatPos.z);
       controller.updateVehicleCamera(activeVehicle.mesh, activeVehicle.type, 0, false, dt);
       sound.updateEngine(activeVehicle.type, 0, false);
       hudVehicle.hidden = false;
@@ -727,7 +1001,25 @@ renderer.setAnimationLoop(() => {
       hudVehFuel.textContent = '[F] Exit';
       interactPrompt.hidden = true;
     } else {
-      controller.update(dt);
+      // Check if standing on a boat deck
+      let boatDeckY = null;
+      for (const v of vehicles.vehicles.values()) {
+        if (v.type === 'boat' && Math.hypot(v.mesh.position.x - controller.position.x, v.mesh.position.z - controller.position.z) < 2.1) {
+          boatDeckY = v.mesh.position.y + 0.65;
+          break;
+        }
+      }
+      controller.update(dt, {
+        canSprint: !survival || survival.stamina > 2,
+        boatDeckY,
+        onFallDamage: (dmg) => {
+          if (survival && survival.alive) {
+            survival.hp = Math.max(0, survival.hp - dmg);
+            if (survival.hp <= 0) survival.alive = false;
+            showToast(`Fall damage! (-${dmg} HP)`);
+          }
+        },
+      });
       staminaRef.value = Math.min(100, staminaRef.value + 12 * dt);
       sound.updateEngine('none', 0, false);
       hudVehicle.hidden = true;
@@ -747,11 +1039,51 @@ renderer.setAnimationLoop(() => {
     localAvatar.root.visible = controller.cameraMode === 'third' || Boolean(localVehicleId);
     localAvatar.root.position.copy(controller.position);
     localAvatar.root.rotation.y = activeVehicle ? activeVehicle.mesh.rotation.y : controller.yaw;
-    localAvatar.updateAnimation(dt, localVehicleId ? 'idle' : controller.anim);
+    localAvatar.updateAnimation(dt, localVehicleId ? 'drive' : controller.anim);
+
+    // Surface-based footsteps
+    if (!localVehicleId && (controller.anim === 'walk' || controller.anim === 'sprint' || controller.anim === 'swim')) {
+      stepSoundTimer -= dt;
+      if (stepSoundTimer <= 0) {
+        stepSoundTimer = controller.anim === 'sprint' ? 0.28 : 0.42;
+        const surface = controller.inWater ? 'water' : getBiomeAt(currentSeed, controller.position.x, controller.position.z);
+        sound.playFootstep(surface);
+      }
+    }
+
+    // Update ballistic spears
+    for (let i = activeSpears.length - 1; i >= 0; i--) {
+      const sp = activeSpears[i];
+      sp.life -= dt;
+      sp.vy -= 18 * dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.z += sp.vz * dt;
+      sp.mesh.position.set(sp.x, sp.y, sp.z);
+      const ground = worldSim.heightfield.sampleHeight(sp.x, sp.z);
+      let hit = sp.y <= ground || sp.life <= 0;
+      if (!hit && wildlife && sp.ownerId === (selfId || 'local')) {
+        const res = wildlife.hitNearest({ x: sp.x, z: sp.z }, 32);
+        if (res) {
+          hit = true;
+          sound.playHit('meat');
+          if (res.killed) {
+            survival.hunts += 1;
+            survival.addItem('raw_meat', 2);
+            showToast(`Spear hunted ${res.kind}! +2 Raw Meat`);
+            renderHotbar();
+          }
+        }
+      }
+      if (hit) {
+        scene.remove(sp.mesh);
+        activeSpears.splice(i, 1);
+      }
+    }
 
     world.updateStreaming(controller.position.x, controller.position.z, currentQuality);
     env.update(dt, worldTime, weather, controller.position);
-    world.update(dt, env.sunDir, env.skyColor);
+    world.update(dt, env.sunDir, env.skyColor, weather, controller.position);
 
     if (survival && wildlife && buildings) {
       buildings.update(now * 0.001);
@@ -767,6 +1099,7 @@ renderer.setAnimationLoop(() => {
       survival.update(dt, {
         isSprinting,
         inWater: controller.inWater,
+        oxygen: controller.state.oxygen,
         worldTime,
         weather,
         nearCampfire: nearFire,
@@ -779,7 +1112,9 @@ renderer.setAnimationLoop(() => {
       barHunger.style.width = `${survival.hunger}%`;
       barThirst.style.width = `${survival.thirst}%`;
       barStamina.style.width = `${survival.stamina}%`;
-      hudTemp.textContent = `${survival.temperature.toFixed(1)}°C`;
+      hudTemp.textContent = userSettings.gameplay.units === 'imperial'
+        ? `${((survival.temperature * 9) / 5 + 32).toFixed(1)}°F`
+        : `${survival.temperature.toFixed(1)}°C`;
       hudObjective.textContent = survival.getObjectiveText();
 
       if (!survival.alive && endOverlay.hidden) {
@@ -806,23 +1141,62 @@ renderer.setAnimationLoop(() => {
     hudClock.textContent = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
     hudWeather.textContent = weather.toUpperCase();
 
+    if (now - lastAutosaveAt >= 20000) {
+      lastAutosaveAt = now;
+      const savePayload = buildWorldSavePayload();
+      if (savePayload) saveWorldState(savePayload);
+    }
+
     if (socket?.connected && now - lastNetSend >= 50) {
       lastNetSend = now;
-      socket.emit(SOCKET_EVENTS.PLAYER_INPUT, {
-        x: controller.position.x,
-        y: controller.position.y,
-        z: controller.position.z,
-        rotY: activeVehicle ? activeVehicle.mesh.rotation.y : controller.yaw,
-        anim: localVehicleId ? 'idle' : controller.anim,
-        vehicleFuel: activeVehicle ? activeVehicle.fuel : undefined,
+      const b = userSettings.controls.bindings;
+      const forward = (controller.keys.has(b.forward) || controller.keys.has('ArrowUp') ? 1 : 0)
+        - (controller.keys.has(b.backward) || controller.keys.has('ArrowDown') ? 1 : 0);
+      const strafe = (controller.keys.has(b.right) || controller.keys.has('ArrowRight') ? 1 : 0)
+        - (controller.keys.has(b.left) || controller.keys.has('ArrowLeft') ? 1 : 0);
+      const cmd = netPredictor.recordInput({
+        forward,
+        strafe,
+        sprint: controller.keys.has(b.sprint) || controller.keys.has('ShiftRight'),
+        jumpPressed: controller.jumpQueued,
+        jumpHeld: controller.keys.has(b.jump),
+        yaw: activeVehicle ? activeVehicle.mesh.rotation.y : controller.yaw,
+        throttle: forward,
+        steer: -strafe,
+        boost: controller.keys.has('ShiftLeft') || controller.keys.has('ShiftRight'),
+        brake: controller.keys.has('Space'),
+      });
+      netPredictor.sendWithSim(() => {
+        socket.emit(SOCKET_EVENTS.PLAYER_INPUT, cmd);
       });
     }
 
-    for (const remote of remotePlayers.values()) {
-      remote.currentPos.lerp(remote.targetPos, Math.min(1, dt * 12));
-      remote.avatar.root.position.copy(remote.currentPos);
-      remote.avatar.root.rotation.y = remote.targetRotY;
-      remote.avatar.updateAnimation(dt, remote.anim);
+    lastPhysicsStepMs = performance.now() - physStartMs;
+    if (!debugOverlayEl.hidden && worldSim) {
+      debugOverlayEl.textContent =
+        `Ack Err: ${netPredictor.lastAckError.toFixed(2)} m\n` +
+        `Snapshots: ${snapshotRateHz} Hz\n` +
+        `Physics: ${lastPhysicsStepMs.toFixed(2)} ms\n` +
+        `Pending Inputs: ${netPredictor.pendingInputs.length}\n` +
+        `Colliders: ${worldSim.spatial.byId.size}\n` +
+        `Draw Calls: ${renderer.info.render.calls} | Tris: ${renderer.info.render.triangles}\n` +
+        `Textures: ${renderer.info.memory.textures}`;
+    }
+
+    const estServerNow = now + serverTimeOffsetMs;
+    for (const [pid, remote] of remotePlayers.entries()) {
+      const sampled = snapshotBuffer.sample(`plr_${pid}`, estServerNow);
+      if (sampled) {
+        remote.currentPos.set(sampled.x, sampled.y, sampled.z);
+        remote.avatar.root.position.copy(remote.currentPos);
+        remote.avatar.root.rotation.y = sampled.rotY;
+        remote.avatar.updateAnimation(dt, sampled.anim);
+      } else {
+        remote.currentPos.lerp(remote.targetPos, Math.min(1, dt * 12));
+        remote.avatar.root.position.copy(remote.currentPos);
+        remote.avatar.root.rotation.y = remote.targetRotY;
+        remote.avatar.updateAnimation(dt, remote.anim);
+      }
     }
   } else {
     // Orbit preview on title screen
@@ -832,5 +1206,9 @@ renderer.setAnimationLoop(() => {
     env.update(dt, 9.5, 'clear', new THREE.Vector3());
   }
 
-  renderer.render(scene, camera);
+  if (userSettings.graphics.postProcessing) {
+    composer.render();
+  } else {
+    renderer.render(scene, camera);
+  }
 });

@@ -432,6 +432,21 @@ input, select {
   pointer-events: none;
 }
 
+.debug-overlay {
+  position: absolute;
+  top: 70px;
+  left: 14px;
+  margin: 0;
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  color: #86efac;
+  pointer-events: none;
+}
+
 .chat-box {
   position: absolute;
   bottom: 195px;
@@ -549,4 +564,36 @@ input, select {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+#hud.hud-small {
+  transform: scale(0.86);
+  transform-origin: center center;
+}
+
+#hud.hud-large {
+  transform: scale(1.12);
+  transform-origin: center center;
+}
+
+.mobile-controls.touch-compact .touch-joystick {
+  width: 88px;
+  height: 88px;
+  bottom: 115px;
+}
+
+.mobile-controls.touch-compact .m-btn {
+  width: 52px;
+  height: 40px;
+  font-size: 10px;
+}
+
+.mobile-controls.touch-lefty .touch-joystick {
+  left: auto;
+  right: 24px;
+}
+
+.mobile-controls.touch-lefty .mobile-actions {
+  right: auto;
+  left: 18px;
 }

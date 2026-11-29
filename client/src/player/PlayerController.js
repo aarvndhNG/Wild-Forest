@@ -1,35 +1,65 @@
 import * as THREE from 'three';
-import { ISLAND_RADIUS, WATER_LEVEL } from '../../../shared/protocol.js';
+import {
+  FIXED_DT,
+  createPlayerPhysicsState,
+  raycastSpringArm,
+  stepPlayerPhysics,
+} from '../../../shared/physics.js';
 import { getTerrainHeight } from '../../../shared/worldMath.js';
 
 /**
- * Handles local player movement (walk, sprint, jump, swim),
- * mouse look, and First-Person / Third-Person camera switching.
+ * Fixed-timestep (60 Hz) player controller with render interpolation,
+ * spring-arm camera collision, and speed-based FOV.
  */
 export class PlayerController {
-  constructor(camera, domElement, seed) {
+  constructor(camera, domElement, seed, worldSim) {
     this.camera = camera;
     this.domElement = domElement;
     this.seed = seed;
+    this.worldSim = worldSim;
 
-    this.position = new THREE.Vector3(0, getTerrainHeight(seed, 0, 0), 0);
+    this.state = createPlayerPhysicsState(seed, 0, 0);
+    this.prevPos = new THREE.Vector3(this.state.x, this.state.y, this.state.z);
+    this.position = new THREE.Vector3(this.state.x, this.state.y, this.state.z);
     this.velocity = new THREE.Vector3();
+
     this.yaw = 0;
     this.pitch = -0.22;
-    this.cameraMode = 'third'; // 'third' | 'first'
-    this.onGround = false;
+    this.cameraMode = 'third';
     this.inWater = false;
     this.anim = 'idle';
+    this.accumulator = 0;
+    this.jumpQueued = false;
 
     this.keys = new Set();
     this.dragging = false;
     this.lastPointer = { x: 0, y: 0 };
+    this.sensitivity = 1.0;
+    this.invertY = false;
+    this.bindings = {
+      forward: 'KeyW',
+      backward: 'KeyS',
+      left: 'KeyA',
+      right: 'KeyD',
+      sprint: 'ShiftLeft',
+      jump: 'Space',
+    };
 
     this.bindInputs();
   }
 
+  applyControlSettings({ sensitivity = 1.0, invertY = false, bindings = null, cameraMode = null } = {}) {
+    this.sensitivity = sensitivity;
+    this.invertY = Boolean(invertY);
+    if (bindings) this.bindings = { ...this.bindings, ...bindings };
+    if (cameraMode === 'first' || cameraMode === 'third') this.cameraMode = cameraMode;
+  }
+
   bindInputs() {
     window.addEventListener('keydown', (e) => {
+      if (!this.keys.has(e.code) && e.code === this.bindings.jump) {
+        this.jumpQueued = true;
+      }
       this.keys.add(e.code);
       if (e.code === 'KeyV') {
         this.toggleCameraMode();
@@ -47,12 +77,12 @@ export class PlayerController {
 
     window.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement === this.domElement) {
-        this.yaw -= e.movementX * 0.0024;
-        this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.002, -1.25, 0.85);
+        const ySign = this.invertY ? -1 : 1;
+        this.yaw -= e.movementX * 0.0024 * this.sensitivity;
+        this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.002 * this.sensitivity * ySign, -1.25, 0.85);
       }
     });
 
-    // Touch / drag camera fallback when pointer lock is unavailable
     this.domElement.addEventListener('pointerdown', (e) => {
       this.dragging = true;
       this.lastPointer = { x: e.clientX, y: e.clientY };
@@ -62,12 +92,24 @@ export class PlayerController {
       const dx = e.clientX - this.lastPointer.x;
       const dy = e.clientY - this.lastPointer.y;
       this.lastPointer = { x: e.clientX, y: e.clientY };
-      this.yaw -= dx * 0.004;
-      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.003, -1.25, 0.85);
+      const ySign = this.invertY ? -1 : 1;
+      this.yaw -= dx * 0.004 * this.sensitivity;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.003 * this.sensitivity * ySign, -1.25, 0.85);
     });
     window.addEventListener('pointerup', () => {
       this.dragging = false;
     });
+  }
+
+  setPosition(x, y, z) {
+    this.state.x = x;
+    this.state.y = y;
+    this.state.z = z;
+    this.state.vx = 0;
+    this.state.vy = 0;
+    this.state.vz = 0;
+    this.prevPos.set(x, y, z);
+    this.position.set(x, y, z);
   }
 
   toggleCameraMode() {
@@ -85,13 +127,17 @@ export class PlayerController {
     const sinR = Math.sin(vehicleMesh.rotation.y);
     const cosR = Math.cos(vehicleMesh.rotation.y);
 
-    const desiredX = vehicleMesh.position.x - sinR * dist;
-    const desiredZ = vehicleMesh.position.z - cosR * dist;
-    let desiredY = vehicleMesh.position.y + height;
-    const ground = getTerrainHeight(this.seed, desiredX, desiredZ) + 0.8;
-    if (desiredY < ground) desiredY = ground;
+    const origin = { x: vehicleMesh.position.x, y: vehicleMesh.position.y + 1.2, z: vehicleMesh.position.z };
+    const desired = {
+      x: vehicleMesh.position.x - sinR * dist,
+      y: vehicleMesh.position.y + height,
+      z: vehicleMesh.position.z - cosR * dist,
+    };
+    const resolved = this.worldSim
+      ? raycastSpringArm(origin, desired, this.worldSim)
+      : { ...desired, y: Math.max(desired.y, getTerrainHeight(this.seed, desired.x, desired.z) + 0.8) };
 
-    this.camera.position.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), Math.min(1, dt * 8));
+    this.camera.position.lerp(new THREE.Vector3(resolved.x, resolved.y, resolved.z), Math.min(1, dt * 10));
     this.camera.lookAt(
       vehicleMesh.position.x + sinR * 5,
       vehicleMesh.position.y + 1.1,
@@ -99,61 +145,51 @@ export class PlayerController {
     );
   }
 
-  update(dt) {
-    const forward = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0)
-      - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const strafe = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0)
-      - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const sprinting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+  update(dt, { canSprint = true, boatCarry = null, boatDeckY = null, onFallDamage = null } = {}) {
+    const b = this.bindings;
+    const forward = (this.keys.has(b.forward) || this.keys.has('ArrowUp') ? 1 : 0)
+      - (this.keys.has(b.backward) || this.keys.has('ArrowDown') ? 1 : 0);
+    const strafe = (this.keys.has(b.right) || this.keys.has('ArrowRight') ? 1 : 0)
+      - (this.keys.has(b.left) || this.keys.has('ArrowLeft') ? 1 : 0);
+    const sprint = this.keys.has(b.sprint) || this.keys.has('ShiftRight');
+    const jumpHeld = this.keys.has(b.jump);
 
-    const moveX = -Math.sin(this.yaw) * forward + Math.cos(this.yaw) * strafe;
-    const moveZ = -Math.cos(this.yaw) * forward - Math.sin(this.yaw) * strafe;
-    const len = Math.hypot(moveX, moveZ);
-
-    const groundY = getTerrainHeight(this.seed, this.position.x, this.position.z);
-    this.inWater = groundY < WATER_LEVEL - 0.55 && this.position.y <= WATER_LEVEL + 0.1;
-
-    const speed = this.inWater ? 4.8 : sprinting ? 10.5 : 6.2;
-    if (len > 0.01) {
-      this.velocity.x = (moveX / len) * speed;
-      this.velocity.z = (moveZ / len) * speed;
-      this.anim = this.inWater ? 'swim' : sprinting ? 'sprint' : 'walk';
-    } else {
-      this.velocity.x *= Math.exp(-12 * dt);
-      this.velocity.z *= Math.exp(-12 * dt);
-      this.anim = this.inWater ? 'swim' : 'idle';
-    }
-
-    if (this.inWater) {
-      const targetWaterY = WATER_LEVEL - 0.85;
-      this.velocity.y += (targetWaterY - this.position.y) * 8 * dt;
-      this.velocity.y *= Math.exp(-4 * dt);
-      if (this.keys.has('Space')) this.velocity.y = 3.2;
-    } else {
-      if (this.onGround && this.keys.has('Space')) {
-        this.velocity.y = 8.4;
-        this.onGround = false;
+    this.accumulator = Math.min(0.25, this.accumulator + dt);
+    while (this.accumulator >= FIXED_DT) {
+      this.prevPos.set(this.state.x, this.state.y, this.state.z);
+      stepPlayerPhysics(
+        this.state,
+        {
+          forward,
+          strafe,
+          sprint,
+          canSprint,
+          jumpPressed: this.jumpQueued,
+          jumpHeld,
+          yaw: this.yaw,
+          boatCarry,
+          boatDeckY,
+        },
+        this.worldSim,
+        FIXED_DT
+      );
+      this.jumpQueued = false;
+      if (this.state.fallDamage > 0) {
+        onFallDamage?.(this.state.fallDamage);
       }
-      this.velocity.y -= 22 * dt;
+      this.accumulator -= FIXED_DT;
     }
 
-    this.position.x += this.velocity.x * dt;
-    this.position.y += this.velocity.y * dt;
-    this.position.z += this.velocity.z * dt;
+    const alpha = this.accumulator / FIXED_DT;
+    this.position.lerpVectors(this.prevPos, new THREE.Vector3(this.state.x, this.state.y, this.state.z), alpha);
+    this.velocity.set(this.state.vx, this.state.vy, this.state.vz);
+    this.inWater = this.state.inWater;
+    this.anim = this.state.anim;
 
-    // Island outer ocean boundary
-    const limit = ISLAND_RADIUS + 30;
-    this.position.x = THREE.MathUtils.clamp(this.position.x, -limit, limit);
-    this.position.z = THREE.MathUtils.clamp(this.position.z, -limit, limit);
-
-    const newGroundY = getTerrainHeight(this.seed, this.position.x, this.position.z);
-    if (!this.inWater && this.position.y <= newGroundY) {
-      this.position.y = newGroundY;
-      this.velocity.y = 0;
-      this.onGround = true;
-    } else if (this.position.y > newGroundY + 0.1) {
-      this.onGround = false;
-    }
+    const horizSpeed = Math.hypot(this.state.vx, this.state.vz);
+    const targetFov = 64 + Math.min(8, horizSpeed * 0.65);
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 8);
+    this.camera.updateProjectionMatrix();
 
     this.updateCamera();
   }
@@ -169,14 +205,15 @@ export class PlayerController {
     }
 
     const dist = 6.5;
-    const camX = this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch) * dist;
-    const camZ = this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch) * dist;
-    let camY = this.position.y + 2.0 - Math.sin(this.pitch) * dist;
+    const origin = { x: this.position.x, y: this.position.y + 1.5, z: this.position.z };
+    const desired = {
+      x: this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch) * dist,
+      y: this.position.y + 2.0 - Math.sin(this.pitch) * dist,
+      z: this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch) * dist,
+    };
 
-    const terrainUnderCam = getTerrainHeight(this.seed, camX, camZ) + 0.65;
-    if (camY < terrainUnderCam) camY = terrainUnderCam;
-
-    this.camera.position.set(camX, camY, camZ);
+    const resolved = raycastSpringArm(origin, desired, this.worldSim);
+    this.camera.position.set(resolved.x, resolved.y, resolved.z);
     this.camera.lookAt(this.position.x, this.position.y + 1.45, this.position.z);
   }
 }

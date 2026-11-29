@@ -137,10 +137,32 @@ export function createWildForestApp() {
     });
 
     socket.on(SOCKET_EVENTS.PLAYER_INPUT, (payload) => {
-      roomManager.validateAndApplyPlayerState(socket.id, payload);
+      roomManager.queuePlayerInput(socket.id, payload);
+    });
+
+    socket.on(SOCKET_EVENTS.PLAYER_MELEE, (payload) => {
+      if (!roomManager.checkRateLimit(socket.id, 'melee', 6, 1000)) return;
+      const res = roomManager.handleMeleeHit(socket.id, payload);
+      if (res) {
+        io.to(res.room.code).emit(SOCKET_EVENTS.ROOM_STATE, roomManager.serializeRoom(res.room));
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.PLAYER_RESPAWN, () => {
+      const res = roomManager.respawnPlayer(socket.id);
+      if (res) {
+        socket.emit(SOCKET_EVENTS.PLAYER_CORRECTION, {
+          x: res.player.x,
+          y: res.player.y,
+          z: res.player.z,
+          ackSeq: res.player.lastAckSeq,
+        });
+        io.to(res.room.code).emit(SOCKET_EVENTS.ROOM_STATE, roomManager.serializeRoom(res.room));
+      }
     });
 
     socket.on(SOCKET_EVENTS.VEHICLE_INTERACT, ({ vehicleId } = {}) => {
+      if (!roomManager.checkRateLimit(socket.id, 'veh', 4, 1000)) return;
       const res = roomManager.handleVehicleInteract(socket.id, vehicleId);
       if (res) {
         io.to(res.room.code).emit(SOCKET_EVENTS.ROOM_STATE, roomManager.serializeRoom(res.room));
@@ -148,15 +170,11 @@ export function createWildForestApp() {
     });
 
     socket.on(SOCKET_EVENTS.STRUCTURE_PLACE, (structure) => {
-      const room = roomManager.getRoomForSocket(socket.id);
-      if (!room || !structure) return;
-      const item = {
-        ...structure,
-        id: `str_${room.nextStructureId++}`,
-        ownerId: socket.id,
-      };
-      room.structures.push(item);
-      io.to(room.code).emit(SOCKET_EVENTS.STRUCTURE_PLACE, item);
+      if (!roomManager.checkRateLimit(socket.id, 'place', 4, 2000)) return;
+      const res = roomManager.validateAndAddStructure(socket.id, structure);
+      if (res) {
+        io.to(res.room.code).emit(SOCKET_EVENTS.STRUCTURE_PLACE, res.item);
+      }
     });
 
     socket.on(SOCKET_EVENTS.STRUCTURE_REMOVE, ({ id } = {}) => {
@@ -166,11 +184,27 @@ export function createWildForestApp() {
       io.to(room.code).emit(SOCKET_EVENTS.STRUCTURE_REMOVE, { id });
     });
 
-    socket.on(SOCKET_EVENTS.RESOURCE_HIT, ({ id, depleted } = {}) => {
+    socket.on(SOCKET_EVENTS.RESOURCE_HIT, ({ id } = {}) => {
+      if (!roomManager.checkRateLimit(socket.id, 'res', 6, 1000)) return;
+      const res = roomManager.hitResourceNode(socket.id, id);
+      if (res) {
+        io.to(res.room.code).emit(SOCKET_EVENTS.RESOURCE_HIT, { id: res.id, depleted: true });
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.SPEAR_THROW, (payload = {}) => {
+      if (!roomManager.checkRateLimit(socket.id, 'spear', 4, 1000)) return;
       const room = roomManager.getRoomForSocket(socket.id);
-      if (!room || !id) return;
-      if (depleted) room.depletedResources.add(id);
-      socket.to(room.code).emit(SOCKET_EVENTS.RESOURCE_HIT, { id, depleted });
+      const player = room?.players.get(socket.id);
+      if (!room || !player) return;
+      io.to(room.code).emit(SOCKET_EVENTS.SPEAR_THROW, {
+        ownerId: socket.id,
+        x: player.x,
+        y: player.y + 1.4,
+        z: player.z,
+        yaw: Number(payload.yaw) || player.rotY,
+        pitch: Number(payload.pitch) || 0,
+      });
     });
 
     socket.on(SOCKET_EVENTS.PING_MARKER, (marker) => {
@@ -191,6 +225,7 @@ export function createWildForestApp() {
     });
 
     socket.on(SOCKET_EVENTS.CHAT_MESSAGE, ({ text } = {}) => {
+      if (!roomManager.checkRateLimit(socket.id, 'chat', 5, 5000)) return;
       const room = roomManager.getRoomForSocket(socket.id);
       const player = room?.players.get(socket.id);
       if (!room || !player) return;
@@ -240,35 +275,51 @@ export function createWildForestApp() {
     });
   });
 
-  // 20Hz authoritative snapshot broadcast
-  const TICK_MS = 50;
+  // 30Hz authoritative physics simulation + 20Hz quantized snapshot broadcast
+  const SIM_MS = 1000 / 30;
+  const SNAPSHOT_MS = 50;
+  const simTimer = setInterval(() => {
+    roomManager.stepAllRooms(SIM_MS / 1000);
+  }, SIM_MS);
+
   const tickTimer = setInterval(() => {
-    roomManager.stepAllRooms(TICK_MS / 1000);
+    const serverTime = Date.now();
     for (const room of roomManager.rooms.values()) {
       if (room.players.size === 0) continue;
+      const playersSnap = Array.from(room.players.values()).map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        x: Math.round(p.x * 100) / 100,
+        y: Math.round(p.y * 100) / 100,
+        z: Math.round(p.z * 100) / 100,
+        vx: Math.round(p.phys.vx * 100) / 100,
+        vy: Math.round(p.phys.vy * 100) / 100,
+        vz: Math.round(p.phys.vz * 100) / 100,
+        rotY: Math.round(p.rotY * 1000) / 1000,
+        anim: p.anim,
+        ackSeq: p.lastAckSeq,
+        vehicleId: p.vehicleId,
+        seat: p.seat,
+        hp: Math.round(p.hp),
+        alive: p.alive,
+      }));
+      const vehiclesSnap = Array.from(room.vehicles.values()).map((v) => roomManager.serializeVehicle(v));
       io.to(room.code).emit(SOCKET_EVENTS.WORLD_TICK, {
-        worldTime: Number(room.worldTime.toFixed(3)),
+        t: serverTime,
+        worldTime: Math.round(room.worldTime * 1000) / 1000,
         weather: room.weather,
-        players: Array.from(room.players.values()).map((p) => ({
-          id: p.id,
-          name: p.name,
-          color: p.color,
-          x: Number(p.x.toFixed(2)),
-          y: Number(p.y.toFixed(2)),
-          z: Number(p.z.toFixed(2)),
-          rotY: Number(p.rotY.toFixed(3)),
-          anim: p.anim,
-          vehicleId: p.vehicleId,
-          seat: p.seat,
-          hp: p.hp,
-          alive: p.alive,
-        })),
-        vehicles: Array.from(room.vehicles.values()),
+        players: playersSnap,
+        vehicles: vehiclesSnap,
       });
     }
-  }, TICK_MS);
+  }, SNAPSHOT_MS);
 
-  server.on('close', () => clearInterval(tickTimer));
+  server.on('close', () => {
+    clearInterval(simTimer);
+    clearInterval(tickTimer);
+    roomManager.cleanup();
+  });
 
   return { app, server, io, roomManager };
 }

@@ -161,7 +161,7 @@ export class SurvivalSystem {
     return false;
   }
 
-  update(dt, { isSprinting, inWater, worldTime, weather, nearCampfire, playerPos, onBoat }) {
+  update(dt, { isSprinting, inWater, oxygen = 100, worldTime, weather, nearCampfire, playerPos, onBoat }) {
     if (!this.alive) return;
 
     const isNight = worldTime >= 19 || worldTime < 5.5;
@@ -195,10 +195,11 @@ export class SurvivalSystem {
       this.temperature = 37.0;
     }
 
-    // Gradual attrition when needs are empty
+    // Gradual attrition when needs are empty or drowning
     if (this.hunger <= 0) this.hp -= 1.2 * dt;
     if (this.thirst <= 0) this.hp -= 1.5 * dt;
     if (this.temperature < 34.2) this.hp -= 1.4 * dt;
+    if (oxygen <= 0) this.hp -= 8.0 * dt;
 
     if (this.hunger > 60 && this.thirst > 50 && this.temperature >= 35.5 && this.hp < 100) {
       this.hp = Math.min(100, this.hp + 0.8 * dt);

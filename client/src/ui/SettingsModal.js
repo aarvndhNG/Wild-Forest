@@ -118,6 +118,7 @@ export class SettingsModal {
       ]);
       this.addRange('Render Scale', s.graphics, 'renderScale', 0.5, 1.5, 0.1);
       this.addRange('View Distance (Chunks)', s.graphics, 'viewDistance', 2, 4, 1);
+      this.addRange('Grass Density', s.graphics, 'grassDensity', 0, 1, 0.1);
       this.addSelect('FPS Cap', s.graphics, 'fpsCap', [
         ['0', 'Uncapped'],
         ['30', '30 FPS'],
@@ -125,14 +126,10 @@ export class SettingsModal {
         ['120', '120 FPS'],
       ]);
       this.addToggle('Dynamic Shadows', s.graphics, 'shadows');
-      this.addToggle('Post-Processing', s.graphics, 'postProcessing');
-      this.addToggle('Anti-Aliasing', s.graphics, 'antialiasing');
-      this.addToggle('VSync', s.graphics, 'vsync');
+      this.addToggle('Bloom Post-Processing', s.graphics, 'postProcessing');
     } else if (this.activeTab === 'audio') {
       this.addRange('Master Volume', s.audio, 'master', 0, 1, 0.05);
-      this.addRange('Music Volume', s.audio, 'music', 0, 1, 0.05);
       this.addRange('Effects Volume', s.audio, 'effects', 0, 1, 0.05);
-      this.addRange('Chat / Voice Volume', s.audio, 'chat', 0, 1, 0.05);
     } else if (this.activeTab === 'gameplay') {
       this.addToggle('Hunger', s.gameplay, 'hungerEnabled');
       this.addToggle('Thirst', s.gameplay, 'thirstEnabled');
@@ -140,21 +137,20 @@ export class SettingsModal {
       this.addToggle('Stamina', s.gameplay, 'staminaEnabled');
       this.addToggle('Enemies', s.gameplay, 'enemiesEnabled');
       this.addToggle('PvP', s.gameplay, 'pvp');
-      this.addToggle('Friendly Fire', s.gameplay, 'friendlyFire');
       this.addToggle('Lose Items on Death', s.gameplay, 'loseItemsOnDeath');
       this.addSelect('Difficulty', s.gameplay, 'difficulty', [
         ['easy', 'Easy'],
         ['normal', 'Normal'],
         ['hard', 'Hard'],
       ]);
+      this.addRange('Day Length (sec)', s.gameplay, 'dayLengthSeconds', 120, 600, 30);
+      this.addSelect('Camera Mode', s.gameplay, 'cameraMode', [
+        ['third', 'Third-Person'],
+        ['first', 'First-Person'],
+      ]);
       this.addSelect('Units', s.gameplay, 'units', [
         ['metric', 'Metric (°C / km/h)'],
         ['imperial', 'Imperial (°F / mph)'],
-      ]);
-      this.addSelect('Language', s.gameplay, 'language', [
-        ['en', 'English'],
-        ['es', 'Español'],
-        ['fr', 'Français'],
       ]);
     } else if (this.activeTab === 'controls') {
       this.addRange('Look Sensitivity', s.controls, 'sensitivity', 0.4, 2.5, 0.1);
@@ -188,6 +184,9 @@ export class SettingsModal {
     } else if (this.activeTab === 'network') {
       this.addToggle('Show Ping & FPS', s.network, 'showPerf');
       this.addToggle('LAN Mode', s.network, 'lanMode');
+      this.addRange('Sim Latency (ms)', s.network, 'simLatency', 0, 300, 10);
+      this.addRange('Sim Jitter (ms)', s.network, 'simJitter', 0, 100, 5);
+      this.addRange('Sim Packet Loss (%)', s.network, 'simLoss', 0, 30, 1);
       const row = document.createElement('div');
       row.className = 'setting-row';
       row.innerHTML = '<label>Region / Server URL</label>';

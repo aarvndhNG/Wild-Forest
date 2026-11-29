@@ -90,4 +90,17 @@ export class SoundManager {
     else if (kind === 'meat') this.playTone(160, 0.11, 'square', 0.12);
     else this.playTone(210, 0.1, 'triangle', 0.15);
   }
+
+  playFootstep(surface = 'forest') {
+    if (!this.ctx) return;
+    if (surface === 'water') this.playTone(185, 0.09, 'sine', 0.06);
+    else if (surface === 'snow') this.playTone(320, 0.05, 'triangle', 0.04);
+    else if (surface === 'beach') this.playTone(140, 0.05, 'sine', 0.04);
+    else this.playTone(115, 0.04, 'triangle', 0.05);
+  }
+
+  playThrow() {
+    this.init();
+    this.playTone(420, 0.12, 'sine', 0.1);
+  }
 }

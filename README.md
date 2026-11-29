@@ -2,7 +2,7 @@
 
 An open-world 3D multiplayer island survival game built with **Three.js (WebGL)**, **Vite**, **Node.js**, and **Socket.IO**.
 
-## Project Structure (5-Stage Architecture)
+## Project Structure
 
 ```text
 wild-forest/
@@ -16,21 +16,28 @@ wild-forest/
 │   └── worldMath.js         # Deterministic seeded PRNG, island heightmap, biomes
 ├── server/
 │   ├── index.js             # Express + Socket.IO server, /health, LAN IP printer, WebRTC relay
-│   └── roomManager.js       # 5-player rooms, passwords, reconnects, host migration, validation
-├── client/                  # (Added in Stages 2–5)
+│   └── roomManager.js       # 5-player rooms, passwords, reconnects, host migration, speed validation
+├── client/
 │   ├── index.html
-│   ├── public/
 │   └── src/
 │       ├── main.js
-│       ├── world/           # Terrain chunks, water shader, weather, foliage instancing
-│       ├── player/          # Controller, third/first-person camera, animations
-│       ├── vehicles/        # Motorbike, bicycle, outboard boat (with passenger seat)
-│       ├── survival/        # Gathering, crafting, building, wildlife, hunger/thirst/temp
-│       ├── network/         # Socket.IO sync, client prediction, interpolation, WebRTC fallback
-│       └── ui/              # HUD, world save/load, full settings menu, mobile touch layout
+│       ├── styles/main.css
+│       ├── audio/SoundManager.js
+│       ├── input/GamepadAndTouch.js
+│       ├── player/{PlayerAvatar,PlayerController}.js
+│       ├── storage/WorldStorage.js
+│       ├── survival/{SurvivalSystem,WildlifeSystem,BuildingSystem}.js
+│       ├── ui/{SettingsStore,SettingsModal}.js
+│       ├── vehicles/VehicleSystem.js
+│       └── world/{WorldGenerator,EnvironmentSystem}.js
 └── tests/
-    └── *.test.js
+    └── wildForest.test.js
 ```
+
+## Current Networking Model
+- Clients simulate movement locally and send transforms at 20 Hz; the server validates speed caps, sends `player:correction` on invalid jumps/teleports, and broadcasts snapshots at 20 Hz with client-side interpolation for remote players and vehicles.
+- Full input-driven client prediction/reconciliation is planned for Stage 3.
+- The server includes a `webrtc:signal` relay for future P2P fallback; across different NATs/4G networks, Socket.IO over Render WebSockets (`wss://`) is the reliable transport.
 
 ## Local Development
 
@@ -51,21 +58,15 @@ npm run lan
 
 The server binds to `0.0.0.0` and prints your machine's local Wi-Fi IPv4 address (for example `http://192.168.1.42:3000`). Friends on the same Wi-Fi open that URL in their browser and join your room code.
 
-### WebRTC Peer-to-Peer Fallback (Browser Limitations)
-The server includes a `webrtc:signal` relay so clients can establish `RTCDataChannel` connections. Note the real-world browser limitations:
-- WebRTC still requires a signaling server (or manual SDP copy/paste) to exchange initial offers/ICE candidates.
-- Across different networks (4G/5G or strict symmetric NATs), direct P2P can fail without a paid TURN relay server; Socket.IO over Render WebSockets is the reliable default for long-distance friends.
+## Assets & Licenses
+- All 3D meshes (humanoid characters, animals, vehicles, trees, rocks, plants, buildings) and procedural textures (terrain detail, wood planks, fern fronds, nametags) are **100% procedurally generated in-engine** using Three.js primitives and Canvas 2D—no external copyrighted assets are used.
 
-## Render.com Deployment (Step-by-Step)
+## Render.com Deployment
 
 1. Push this repository to GitHub.
-2. Open [dashboard.render.com](https://dashboard.render.com) → **New +** → **Web Service** (or **Blueprint** to auto-read `render.yaml`).
+2. Open [dashboard.render.com](https://dashboard.render.com) → **New +** → **Blueprint** (or **Web Service**).
 3. Configure:
-   - **Runtime:** `Node`
-   - **Build Command:** `npm install && npm run build`
+   - **Build Command:** `npm install --include=dev && npm run build`
    - **Start Command:** `npm start`
    - **Health Check Path:** `/health`
-4. **Environment Variables:**
-   - `NODE_ENV=production`
-   - `PORT` is automatically injected by Render (`server/index.js` reads `process.env.PORT`).
-5. **WebSocket Notes:** Render supports `wss://` WebSockets natively on Web Services with no extra configuration. On Render's Free plan, the service sleeps after 15 minutes of inactivity; the client pings `/health` on load with a wake-up screen while the instance boots (~30–50s).
+4. **Environment Variables:** `NODE_ENV=production` (`PORT` is injected automatically by Render).
