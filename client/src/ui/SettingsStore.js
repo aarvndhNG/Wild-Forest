@@ -30,7 +30,12 @@ export const DEFAULT_SETTINGS = {
   controls: {
     sensitivity: 1.0,
     invertY: false,
+    touchControls: 'auto',
+    floatingJoystick: true,
+    autoSprint: false,
     touchLayout: 'default',
+    touchSize: 1.0,
+    touchOpacity: 0.85,
     gamepadEnabled: true,
     bindings: {
       forward: 'KeyW',
@@ -59,6 +64,7 @@ export const DEFAULT_SETTINGS = {
     minimap: true,
     crosshair: true,
     colorblind: 'none',
+    highContrast: false,
   },
 };
 

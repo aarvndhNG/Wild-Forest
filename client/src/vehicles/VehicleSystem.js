@@ -355,18 +355,21 @@ export class VehicleSystem {
     return true;
   }
 
-  stepLocalDriving(dt, vehicleId, keys, weather, staminaRef, onCrash) {
+  stepLocalDriving(dt, vehicleId, keys, weather, staminaRef, onCrash, actions = null) {
     const v = this.vehicles.get(vehicleId);
     if (!v) return null;
 
-    const throttle =
+    const kbThrottle =
       (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
       (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-    const steer =
+    const kbSteer =
       (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) -
       (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
-    const boost = keys.has('ShiftLeft') || keys.has('ShiftRight');
-    const brake = keys.has('Space');
+
+    const throttle = kbThrottle !== 0 ? kbThrottle : (actions?.throttle || 0);
+    const steer = kbSteer !== 0 ? kbSteer : (actions?.steer || 0);
+    const boost = keys.has('ShiftLeft') || keys.has('ShiftRight') || Boolean(actions?.boost);
+    const brake = keys.has('Space') || Boolean(actions?.brake);
 
     let lastStep = { forwardSpeed: this.speed, boosting: false };
     this.accumulator = Math.min(0.25, this.accumulator + dt);

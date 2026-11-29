@@ -1,0 +1,17 @@
+{
+  "name": "Wild Forest — 3D Multiplayer Island Survival",
+  "short_name": "Wild Forest",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#07110d",
+  "theme_color": "#07110d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

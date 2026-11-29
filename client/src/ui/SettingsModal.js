@@ -156,6 +156,15 @@ export class SettingsModal {
       this.addRange('Look Sensitivity', s.controls, 'sensitivity', 0.4, 2.5, 0.1);
       this.addToggle('Invert Y-Axis', s.controls, 'invertY');
       this.addToggle('Gamepad Support', s.controls, 'gamepadEnabled');
+      this.addSelect('Touch Controls', s.controls, 'touchControls', [
+        ['auto', 'Auto (Touch Devices)'],
+        ['on', 'Always On'],
+        ['off', 'Always Off'],
+      ]);
+      this.addToggle('Floating Joystick', s.controls, 'floatingJoystick');
+      this.addToggle('Auto-Sprint on Edge', s.controls, 'autoSprint');
+      this.addRange('Touch Button Size', s.controls, 'touchSize', 0.8, 1.3, 0.05);
+      this.addRange('Touch Opacity', s.controls, 'touchOpacity', 0.4, 1.0, 0.05);
       this.addSelect('Touch Layout', s.controls, 'touchLayout', [
         ['default', 'Default'],
         ['compact', 'Compact'],
@@ -214,6 +223,7 @@ export class SettingsModal {
         ['deuteranopia', 'Deuteranopia'],
         ['tritanopia', 'Tritanopia'],
       ]);
+      this.addToggle('High Contrast HUD', s.ui, 'highContrast');
     }
   }
 }

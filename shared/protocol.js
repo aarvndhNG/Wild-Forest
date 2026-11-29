@@ -146,6 +146,8 @@ export const SOCKET_EVENTS = {
   ROOM_JOINED: 'room:joined',
   ROOM_ERROR: 'room:error',
   ROOM_STATE: 'room:state',
+  KICK_PLAYER: 'room:kick',
+  UPDATE_ROOM_SETTINGS: 'room:settings',
   PLAYER_INPUT: 'player:state',
   PLAYER_MELEE: 'player:melee',
   SPEAR_THROW: 'player:spear_throw',

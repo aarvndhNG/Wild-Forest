@@ -35,6 +35,45 @@ function getSpeciesMaterial(kind) {
   return SHARED_MATS[kind];
 }
 
+function lerpAngle(a, b, t) {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+function makeHealthBarSprite(yOffset) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 12;
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.0, 0.19, 1);
+  sprite.position.set(0, yOffset, 0);
+  sprite.visible = false;
+  sprite.userData = { canvas, ctx, tex };
+  return sprite;
+}
+
+function updateHealthBar(a) {
+  const sp = a.mesh.userData.hpBar;
+  if (!sp) return;
+  if (a.hp <= 0 || a.hp >= a.maxHp) {
+    sp.visible = false;
+    return;
+  }
+  sp.visible = true;
+  const { canvas, ctx, tex } = sp.userData;
+  const pct = Math.max(0, a.hp / a.maxHp);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+  ctx.fillRect(0, 0, 64, 12);
+  ctx.fillStyle = pct > 0.5 ? '#4ade80' : pct > 0.25 ? '#f59e0b' : '#ef4444';
+  ctx.fillRect(2, 2, Math.round(60 * pct), 8);
+  tex.needsUpdate = true;
+}
+
 function makeAnimalMesh(kind) {
   const c = SPECIES_CFG[kind];
   const mat = getSpeciesMaterial(kind);
@@ -117,8 +156,12 @@ function makeAnimalMesh(kind) {
     legs.push(pivot);
   }
 
+  const hpBar = makeHealthBarSprite(c.legH + c.bodyR * 1.9 + 0.35);
+  g.add(hpBar);
+
   g.userData.legs = legs;
   g.userData.headGroup = headGroup;
+  g.userData.hpBar = hpBar;
   return g;
 }
 
@@ -161,6 +204,9 @@ export class WildlifeSystem {
           homeZ: z,
           phase: rng() * Math.PI * 2,
           attackCd: 0,
+          attackAnim: 0,
+          hurtAnim: 0,
+          dyingTimer: 0,
           respawnAt: 0,
           mesh,
         });
@@ -189,8 +235,10 @@ export class WildlifeSystem {
     }
     if (!best) return null;
     best.hp = Math.max(0, best.hp - damage);
+    best.hurtAnim = 0.28;
+    updateHealthBar(best);
     if (best.hp === 0) {
-      best.mesh.visible = false;
+      best.dyingTimer = 0.65;
       best.respawnAt = performance.now() + 35000;
       return { killed: true, kind: best.kind };
     }
@@ -204,14 +252,25 @@ export class WildlifeSystem {
 
     for (const a of this.animals) {
       if (a.hp <= 0) {
-        if (a.respawnAt > 0 && now >= a.respawnAt) {
+        if (a.dyingTimer > 0) {
+          a.dyingTimer = Math.max(0, a.dyingTimer - dt);
+          const p = 1 - a.dyingTimer / 0.65;
+          a.mesh.rotation.z = THREE.MathUtils.lerp(a.mesh.rotation.z, Math.PI * 0.48, Math.min(1, dt * 10));
+          a.mesh.position.y = a.y - p * 0.15;
+          const sc = Math.max(0.05, 1 - Math.max(0, p - 0.6) * 2.3);
+          a.mesh.scale.setScalar(sc);
+          if (a.dyingTimer === 0) a.mesh.visible = false;
+        } else if (a.respawnAt > 0 && now >= a.respawnAt) {
           a.hp = a.maxHp;
           a.x = a.homeX;
           a.z = a.homeZ;
           a.y = getTerrainHeight(this.seed, a.x, a.z);
           a.mesh.position.set(a.x, a.y, a.z);
+          a.mesh.rotation.z = 0;
+          a.mesh.scale.setScalar(1);
           a.mesh.visible = true;
           a.respawnAt = 0;
+          updateHealthBar(a);
         }
         continue;
       }
@@ -222,12 +281,16 @@ export class WildlifeSystem {
       }
       a.mesh.visible = true;
       if (a.attackCd > 0) a.attackCd -= dt;
+      if (a.attackAnim > 0) a.attackAnim = Math.max(0, a.attackAnim - dt);
+      if (a.hurtAnim > 0) a.hurtAnim = Math.max(0, a.hurtAnim - dt);
 
       const dist = Math.hypot(playerPos.x - a.x, playerPos.z - a.z);
       let vx = 0;
       let vz = 0;
+      let fleeing = false;
 
       if (!a.hostile && dist < 12) {
+        fleeing = true;
         const fleeSpeed = a.kind === 'rabbit' ? 6.5 : 8.2;
         vx = ((a.x - playerPos.x) / Math.max(0.1, dist)) * fleeSpeed;
         vz = ((a.z - playerPos.z) / Math.max(0.1, dist)) * fleeSpeed;
@@ -240,6 +303,7 @@ export class WildlifeSystem {
           const baseDmg = a.kind === 'bear' ? 18 : a.kind === 'night_stalker' ? 16 : 11;
           onPlayerDamaged?.(Math.round(baseDmg * dmgScale), a.kind);
           a.attackCd = 1.4;
+          a.attackAnim = 0.35;
         }
       } else {
         const t = now * 0.0004 + a.homeX;
@@ -254,15 +318,17 @@ export class WildlifeSystem {
 
       const speed = Math.hypot(vx, vz);
       const legs = a.mesh.userData.legs;
+      const head = a.mesh.userData.headGroup;
       if (speed > 0.1) {
         a.x += vx * dt;
         a.z += vz * dt;
         a.y = Math.max(WATER_LEVEL, getTerrainHeight(this.seed, a.x, a.z));
-        a.mesh.position.set(a.x, a.y, a.z);
-        a.mesh.rotation.y = Math.atan2(vx, vz);
+        a.phase += dt * speed * (fleeing ? 2.8 : 2.2);
+        const hop = fleeing ? Math.abs(Math.sin(a.phase)) * 0.12 : 0;
+        a.mesh.position.set(a.x, a.y + hop, a.z);
+        a.mesh.rotation.y = lerpAngle(a.mesh.rotation.y, Math.atan2(vx, vz), Math.min(1, dt * 8));
 
-        a.phase += dt * speed * 2.2;
-        const swing = Math.sin(a.phase) * 0.55;
+        const swing = Math.sin(a.phase) * (fleeing ? 0.72 : 0.55);
         if (legs) {
           legs[0].rotation.x = swing;
           legs[1].rotation.x = -swing;
@@ -272,9 +338,23 @@ export class WildlifeSystem {
       } else if (legs) {
         for (const l of legs) l.rotation.x *= 0.85;
         a.phase += dt * 2.0;
-        if (a.mesh.userData.headGroup) {
-          a.mesh.userData.headGroup.rotation.x = Math.sin(a.phase) * 0.06;
+        if (head) {
+          head.rotation.x = Math.sin(a.phase) * 0.06;
         }
+      }
+
+      // Overlay attack lunge & hurt recoil
+      if (a.hurtAnim > 0) {
+        const k = a.hurtAnim / 0.28;
+        a.mesh.scale.set(1 + k * 0.12, 1 - k * 0.12, 1 + k * 0.12);
+        if (head) head.rotation.x = -k * 0.35;
+      } else {
+        a.mesh.scale.lerp(new THREE.Vector3(1, 1, 1), Math.min(1, dt * 14));
+      }
+
+      if (a.attackAnim > 0 && head) {
+        const lunge = Math.sin((1 - a.attackAnim / 0.35) * Math.PI);
+        head.rotation.x = lunge * 0.48;
       }
     }
   }

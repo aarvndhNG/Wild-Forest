@@ -8,15 +8,16 @@ import {
 import { getTerrainHeight } from '../../../shared/worldMath.js';
 
 /**
- * Fixed-timestep (60 Hz) player controller with render interpolation,
- * spring-arm camera collision, and speed-based FOV.
+ * Fixed-timestep (60 Hz) player controller driven by the unified InputActions layer.
+ * Tracks mouse pointer lock cleanly without colliding with touch joystick pointers.
  */
 export class PlayerController {
-  constructor(camera, domElement, seed, worldSim) {
+  constructor(camera, domElement, seed, worldSim, actions) {
     this.camera = camera;
     this.domElement = domElement;
     this.seed = seed;
     this.worldSim = worldSim;
+    this.actions = actions;
 
     this.state = createPlayerPhysicsState(seed, 0, 0);
     this.prevPos = new THREE.Vector3(this.state.x, this.state.y, this.state.z);
@@ -32,8 +33,8 @@ export class PlayerController {
     this.jumpQueued = false;
 
     this.keys = new Set();
-    this.dragging = false;
-    this.lastPointer = { x: 0, y: 0 };
+    this.mouseDragId = null;
+    this.lastMouse = { x: 0, y: 0 };
     this.sensitivity = 1.0;
     this.invertY = false;
     this.bindings = {
@@ -70,6 +71,7 @@ export class PlayerController {
     });
 
     this.domElement.addEventListener('click', () => {
+      if (window.matchMedia?.('(pointer: coarse)').matches) return;
       if (document.pointerLockElement !== this.domElement) {
         this.domElement.requestPointerLock?.();
       }
@@ -83,21 +85,23 @@ export class PlayerController {
       }
     });
 
+    // Mouse-only drag fallback (touch look is handled by GamepadAndTouch with pointerId)
     this.domElement.addEventListener('pointerdown', (e) => {
-      this.dragging = true;
-      this.lastPointer = { x: e.clientX, y: e.clientY };
+      if (e.pointerType !== 'mouse') return;
+      this.mouseDragId = e.pointerId;
+      this.lastMouse = { x: e.clientX, y: e.clientY };
     });
     window.addEventListener('pointermove', (e) => {
-      if (!this.dragging || document.pointerLockElement === this.domElement) return;
-      const dx = e.clientX - this.lastPointer.x;
-      const dy = e.clientY - this.lastPointer.y;
-      this.lastPointer = { x: e.clientX, y: e.clientY };
+      if (e.pointerType !== 'mouse' || e.pointerId !== this.mouseDragId || document.pointerLockElement === this.domElement) return;
+      const dx = e.clientX - this.lastMouse.x;
+      const dy = e.clientY - this.lastMouse.y;
+      this.lastMouse = { x: e.clientX, y: e.clientY };
       const ySign = this.invertY ? -1 : 1;
       this.yaw -= dx * 0.004 * this.sensitivity;
       this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.003 * this.sensitivity * ySign, -1.25, 0.85);
     });
-    window.addEventListener('pointerup', () => {
-      this.dragging = false;
+    window.addEventListener('pointerup', (e) => {
+      if (e.pointerId === this.mouseDragId) this.mouseDragId = null;
     });
   }
 
@@ -146,13 +150,26 @@ export class PlayerController {
   }
 
   update(dt, { canSprint = true, boatCarry = null, boatDeckY = null, onFallDamage = null } = {}) {
+    if (this.actions) {
+      if (this.actions.lookDX !== 0 || this.actions.lookDY !== 0) {
+        this.yaw -= this.actions.lookDX;
+        this.pitch = THREE.MathUtils.clamp(this.pitch - this.actions.lookDY, -1.25, 0.85);
+        this.actions.lookDX = 0;
+        this.actions.lookDY = 0;
+      }
+      if (this.actions.consume('jump')) this.jumpQueued = true;
+    }
+
     const b = this.bindings;
-    const forward = (this.keys.has(b.forward) || this.keys.has('ArrowUp') ? 1 : 0)
+    const kbForward = (this.keys.has(b.forward) || this.keys.has('ArrowUp') ? 1 : 0)
       - (this.keys.has(b.backward) || this.keys.has('ArrowDown') ? 1 : 0);
-    const strafe = (this.keys.has(b.right) || this.keys.has('ArrowRight') ? 1 : 0)
+    const kbStrafe = (this.keys.has(b.right) || this.keys.has('ArrowRight') ? 1 : 0)
       - (this.keys.has(b.left) || this.keys.has('ArrowLeft') ? 1 : 0);
-    const sprint = this.keys.has(b.sprint) || this.keys.has('ShiftRight');
-    const jumpHeld = this.keys.has(b.jump);
+
+    const forward = kbForward !== 0 ? kbForward : -(this.actions?.moveY || 0);
+    const strafe = kbStrafe !== 0 ? kbStrafe : (this.actions?.moveX || 0);
+    const sprint = this.keys.has(b.sprint) || this.keys.has('ShiftRight') || Boolean(this.actions?.sprint);
+    const jumpHeld = this.keys.has(b.jump) || Boolean(this.actions?.jumpHeld);
 
     this.accumulator = Math.min(0.25, this.accumulator + dt);
     while (this.accumulator >= FIXED_DT) {

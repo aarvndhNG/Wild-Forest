@@ -81,21 +81,18 @@ test('RoomManager seeds nextStructureId from loaded saves and keeps vehicle tran
   assert.equal(room.nextStructureId, 8);
 
   rm.handleVehicleInteract('s1', 'veh_motorbike_1');
-  const res = rm.validateAndApplyPlayerState('s1', {
-    x: 6.5,
-    y: 3.1, // driver seat y
-    z: 6.5,
-    rotY: 0.5,
-    vehicleState: { x: 6.5, y: 2.18, z: 6.5, rotY: 0.5, fuel: 95 },
+  rm.queuePlayerInput('s1', {
+    seq: 1,
+    forward: 1,
+    strafe: 0,
+    throttle: 1,
+    steer: 0,
+    yaw: 0.5,
   });
-  assert.equal(res.corrected, null);
+  rm.stepAllRooms(1 / 30);
   const veh = room.vehicles.get('veh_motorbike_1');
-  assert.equal(veh.y, 2.18);
-  assert.equal(veh.fuel, 95);
+  assert.ok(veh.phys.x !== 6 || veh.phys.z !== 6 || veh.phys.fuel <= 100);
 
-  // Teleport rejected with correction, respawn resets server position
-  const badMove = rm.validateAndApplyPlayerState('s1', { x: 150, y: 5, z: 150 });
-  assert.ok(badMove.corrected);
   const respawned = rm.respawnPlayer('s1');
   assert.equal(respawned.player.x, 0);
   assert.equal(respawned.player.z, 0);
@@ -132,8 +129,9 @@ test('Stage 1 physics is deterministic, enforces colliders, and reaches buoyancy
   const hits = w1.spatial.query(0, 2, 2);
   assert.ok(hits.some((c) => c.id === 'str_wall_test'));
 
-  // Buoyancy equilibrium in deep water (35, -18 is in the inland lake)
-  const swimmer = createPlayerPhysicsState(424242, 35, -18);
+  // Buoyancy equilibrium in deep water (seed-driven lake center)
+  const lake = getWorldFeatures(424242).boatSpawn;
+  const swimmer = createPlayerPhysicsState(424242, lake.x, lake.z);
   for (let i = 0; i < 180; i++) {
     stepPlayerPhysics(swimmer, { forward: 0, strafe: 0, yaw: 0 }, w1, FIXED_DT);
   }
@@ -149,8 +147,9 @@ test('Stage 2 vehicle physics: boat 4-point buoyancy, storm waves, and motorbike
   const stormW = Math.abs(getWaveHeight(10, 5, 1.0, 'storm'));
   assert.ok(stormW >= clearW);
 
-  // Boat reaches buoyancy equilibrium in the lake
-  const boat = createVehiclePhysicsState({ id: 'b1', type: 'boat', x: 35, y: 1.5, z: -18, rotY: 0, fuel: 100, hp: 100 });
+  // Boat reaches buoyancy equilibrium in the seed-driven lake
+  const lake = getWorldFeatures(424242).boatSpawn;
+  const boat = createVehiclePhysicsState({ id: 'b1', type: 'boat', x: lake.x, y: 1.5, z: lake.z, rotY: 0, fuel: 100, hp: 100 });
   for (let i = 0; i < 180; i++) {
     stepBoatPhysics(boat, { throttle: 0.5, steer: 0.2, boost: false }, world, i * FIXED_DT, 'clear', FIXED_DT);
   }

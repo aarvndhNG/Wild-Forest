@@ -63,8 +63,15 @@ export function createWildForestApp() {
   });
 
   io.on('connection', (socket) => {
-    socket.on(SOCKET_EVENTS.NET_PING, (clientTs) => {
-      socket.emit(SOCKET_EVENTS.NET_PONG, clientTs);
+    socket.on(SOCKET_EVENTS.NET_PING, (payload) => {
+      if (payload && typeof payload === 'object') {
+        if (typeof payload.lastPingMs === 'number') {
+          roomManager.setPlayerPing(socket.id, payload.lastPingMs);
+        }
+        socket.emit(SOCKET_EVENTS.NET_PONG, payload.ts);
+      } else {
+        socket.emit(SOCKET_EVENTS.NET_PONG, payload);
+      }
     });
 
     socket.on(SOCKET_EVENTS.CREATE_ROOM, (payload = {}) => {
@@ -134,6 +141,31 @@ export function createWildForestApp() {
         system: true,
         text: `${player.name} reconnected.`,
       });
+    });
+
+    socket.on(SOCKET_EVENTS.KICK_PLAYER, ({ targetId } = {}) => {
+      const res = roomManager.kickPlayer(socket.id, targetId);
+      if (!res) return;
+      const targetSock = io.sockets.sockets.get(targetId);
+      if (targetSock) {
+        targetSock.emit(SOCKET_EVENTS.ROOM_ERROR, { message: 'You were kicked from the room by the host.' });
+        targetSock.leave(res.room.code);
+      }
+      io.to(res.room.code).emit(SOCKET_EVENTS.CHAT_MESSAGE, {
+        system: true,
+        text: `${res.kickedPlayer.name} was kicked by the host.`,
+      });
+      io.to(res.room.code).emit(SOCKET_EVENTS.ROOM_STATE, roomManager.serializeRoom(res.room));
+    });
+
+    socket.on(SOCKET_EVENTS.UPDATE_ROOM_SETTINGS, (patch = {}) => {
+      const room = roomManager.updateRoomSettings(socket.id, patch);
+      if (!room) return;
+      io.to(room.code).emit(SOCKET_EVENTS.CHAT_MESSAGE, {
+        system: true,
+        text: `Host updated room settings (PvP: ${room.settings.pvp ? 'ON' : 'OFF'}).`,
+      });
+      io.to(room.code).emit(SOCKET_EVENTS.ROOM_STATE, roomManager.serializeRoom(room));
     });
 
     socket.on(SOCKET_EVENTS.PLAYER_INPUT, (payload) => {

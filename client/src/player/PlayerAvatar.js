@@ -52,8 +52,13 @@ export class PlayerAvatar {
   constructor({ name = 'Survivor', color = '#38bdf8', showNametag = false } = {}) {
     this.root = new THREE.Group();
     this.animTime = 0;
+    this.actionType = null;
+    this.actionTimer = 0;
+    this.hurtTimer = 0;
+    this.deathProgress = 0;
 
-    const shirtMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color), roughness: 0.65 });
+    this.shirtMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color), roughness: 0.65 });
+    const shirtMat = this.shirtMat;
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.7 });
     const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 });
     const bootMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.85 });
@@ -142,8 +147,46 @@ export class PlayerAvatar {
     }
   }
 
+  triggerAction(type) {
+    if (type === 'hurt') {
+      this.hurtTimer = 0.32;
+    } else if (type === 'attack' || type === 'gather') {
+      this.actionType = type;
+      this.actionTimer = 0.36;
+    }
+  }
+
   updateAnimation(dt, animState) {
     const blend = Math.min(1, dt * 12);
+
+    if (animState === 'death') {
+      this.deathProgress = Math.min(1, this.deathProgress + dt * 2.5);
+      const p = this.deathProgress;
+      this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, -Math.PI * 0.48, blend);
+      this.bodyGroup.position.y = THREE.MathUtils.lerp(this.bodyGroup.position.y, 0.22 * p, blend);
+      this.armL.rotation.z = THREE.MathUtils.lerp(this.armL.rotation.z, -0.5, blend);
+      this.armR.rotation.z = THREE.MathUtils.lerp(this.armR.rotation.z, 0.5, blend);
+      this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, 0.15, blend);
+      this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, -0.1, blend);
+      this.shirtMat.emissive.setHex(0x000000);
+      return;
+    }
+
+    // Recover from death if respawned
+    if (this.deathProgress > 0) {
+      this.deathProgress = 0;
+      this.armL.rotation.z = 0;
+      this.armR.rotation.z = 0;
+    }
+
+    if (this.hurtTimer > 0) {
+      this.hurtTimer = Math.max(0, this.hurtTimer - dt);
+      this.shirtMat.emissive.setHex(0x7f1d1d);
+      this.shirtMat.emissiveIntensity = (this.hurtTimer / 0.32) * 0.85;
+    } else if (this.shirtMat.emissiveIntensity > 0) {
+      this.shirtMat.emissive.setHex(0x000000);
+      this.shirtMat.emissiveIntensity = 0;
+    }
 
     if (animState === 'walk' || animState === 'sprint') {
       const rate = animState === 'sprint' ? 13 : 8;
@@ -156,6 +199,13 @@ export class PlayerAvatar {
       this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, swing, blend);
       this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, animState === 'sprint' ? 0.16 : 0.04, blend);
       this.bodyGroup.position.y = Math.abs(Math.sin(this.animTime)) * 0.05;
+    } else if (animState === 'jump') {
+      this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, 0.08, blend);
+      this.bodyGroup.position.y = THREE.MathUtils.lerp(this.bodyGroup.position.y, 0.06, blend);
+      this.armL.rotation.x = THREE.MathUtils.lerp(this.armL.rotation.x, -0.85, blend);
+      this.armR.rotation.x = THREE.MathUtils.lerp(this.armR.rotation.x, -0.85, blend);
+      this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, -0.45, blend);
+      this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, 0.35, blend);
     } else if (animState === 'swim') {
       this.animTime += dt * 7;
       const stroke = Math.sin(this.animTime) * 0.7;
@@ -180,6 +230,25 @@ export class PlayerAvatar {
       this.armR.rotation.x = THREE.MathUtils.lerp(this.armR.rotation.x, -breath, blend);
       this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, 0, blend);
       this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, 0, blend);
+    }
+
+    // Overlay one-shot gather/attack swing or hurt recoil
+    if (this.actionTimer > 0) {
+      this.actionTimer = Math.max(0, this.actionTimer - dt);
+      const t = 1 - this.actionTimer / 0.36;
+      const swingArc = Math.sin(t * Math.PI) * -1.55;
+      this.armR.rotation.x = swingArc;
+      this.bodyGroup.rotation.y = Math.sin(t * Math.PI) * (this.actionType === 'attack' ? 0.28 : 0.16);
+    } else {
+      this.bodyGroup.rotation.y = THREE.MathUtils.lerp(this.bodyGroup.rotation.y, 0, blend);
+    }
+
+    if (this.hurtTimer > 0) {
+      const k = this.hurtTimer / 0.32;
+      this.bodyGroup.rotation.x -= k * 0.22;
+      this.headGroup.rotation.x = -k * 0.25;
+    } else {
+      this.headGroup.rotation.x = THREE.MathUtils.lerp(this.headGroup.rotation.x, 0, blend);
     }
   }
 }

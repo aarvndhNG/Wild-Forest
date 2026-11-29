@@ -237,6 +237,7 @@ export class RoomManager {
       stamina: 100,
       temperature: 37.0,
       alive: true,
+      pingMs: 0,
     };
   }
 
@@ -579,6 +580,31 @@ export class RoomManager {
     };
   }
 
+  setPlayerPing(socketId, pingMs) {
+    const room = this.getRoomForSocket(socketId);
+    const p = room?.players.get(socketId);
+    if (p && Number.isFinite(pingMs)) {
+      p.pingMs = Math.max(0, Math.min(9999, Math.round(pingMs)));
+    }
+  }
+
+  kickPlayer(hostSocketId, targetId) {
+    const room = this.getRoomForSocket(hostSocketId);
+    if (!room || room.hostId !== hostSocketId || !targetId || targetId === hostSocketId) return null;
+    const target = room.players.get(targetId);
+    if (!target) return null;
+    room.players.delete(targetId);
+    this.socketToRoom.delete(targetId);
+    return { room, kickedPlayer: target };
+  }
+
+  updateRoomSettings(hostSocketId, patch = {}) {
+    const room = this.getRoomForSocket(hostSocketId);
+    if (!room || room.hostId !== hostSocketId) return null;
+    if (typeof patch.pvp === 'boolean') room.settings.pvp = patch.pvp;
+    return room;
+  }
+
   serializeRoom(room) {
     return {
       code: room.code,
@@ -606,6 +632,7 @@ export class RoomManager {
         seat: p.seat,
         hp: Math.round(p.hp),
         alive: p.alive,
+        pingMs: Math.round(p.pingMs || 0),
       })),
       vehicles: Array.from(room.vehicles.values()).map((v) => this.serializeVehicle(v)),
       structures: room.structures,

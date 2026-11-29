@@ -18,8 +18,12 @@ import { WildlifeSystem } from './survival/WildlifeSystem.js';
 import { BuildingSystem } from './survival/BuildingSystem.js';
 import { loadSettings } from './ui/SettingsStore.js';
 import { SettingsModal } from './ui/SettingsModal.js';
+import { HudFeedback } from './ui/HudFeedback.js';
+import { LobbyModal } from './ui/LobbyModal.js';
+import { initOnboarding } from './ui/Onboarding.js';
 import { listSavedWorlds, saveWorldState, deleteSavedWorld, exportWorldJson } from './storage/WorldStorage.js';
 import { GamepadAndTouch } from './input/GamepadAndTouch.js';
+import { InputActions, triggerHaptic } from './input/InputActions.js';
 import { NetPredictor, SnapshotBuffer } from './network/NetClient.js';
 
 const canvas = document.getElementById('game-canvas');
@@ -28,8 +32,6 @@ const titleOverlay = document.getElementById('title-overlay');
 const titleError = document.getElementById('title-error');
 const hud = document.getElementById('hud');
 const hudRoom = document.getElementById('hud-room');
-const hudClock = document.getElementById('hud-clock');
-const hudWeather = document.getElementById('hud-weather');
 const hudFps = document.getElementById('hud-fps');
 const hudPing = document.getElementById('hud-ping');
 const hudVehicle = document.getElementById('hud-vehicle');
@@ -39,19 +41,17 @@ const hudVehFuel = document.getElementById('hud-veh-fuel');
 const interactPrompt = document.getElementById('interact-prompt');
 const btnCamToggle = document.getElementById('btn-cam-toggle');
 const hudObjective = document.getElementById('hud-objective');
-const barHp = document.getElementById('bar-hp');
-const barHunger = document.getElementById('bar-hunger');
-const barThirst = document.getElementById('bar-thirst');
-const barStamina = document.getElementById('bar-stamina');
-const hudTemp = document.getElementById('hud-temp');
 const hotbarEl = document.getElementById('hotbar');
-const toastEl = document.getElementById('toast-msg');
 const craftOverlay = document.getElementById('craft-overlay');
 const craftListEl = document.getElementById('craft-list');
 const craftBagSummary = document.getElementById('craft-bag-summary');
+const reconnectBannerEl = document.getElementById('reconnect-banner');
 const endOverlay = document.getElementById('end-overlay');
 const minimapCanvas = document.getElementById('minimap');
 const minimapCtx = minimapCanvas.getContext('2d');
+minimapCanvas.addEventListener('click', () => {
+  minimapCanvas.classList.toggle('minimap-expanded');
+});
 const chatLog = document.getElementById('chat-log');
 const chatInput = document.getElementById('chat-input');
 const crosshairEl = document.getElementById('crosshair');
@@ -60,7 +60,8 @@ const mobileControlsEl = document.getElementById('mobile-controls');
 const savedWorldsListEl = document.getElementById('saved-worlds-list');
 
 const userSettings = loadSettings();
-const inputHelper = new GamepadAndTouch();
+const inputActions = new InputActions();
+const inputHelper = new GamepadAndTouch(inputActions);
 const netPredictor = new NetPredictor();
 const snapshotBuffer = new SnapshotBuffer(100, 150);
 let serverTimeOffsetMs = 0;
@@ -121,6 +122,15 @@ function applyAllSettings(s) {
   mobileControlsEl.classList.remove('touch-compact', 'touch-lefty');
   if (s.controls.touchLayout === 'compact') mobileControlsEl.classList.add('touch-compact');
   if (s.controls.touchLayout === 'lefty') mobileControlsEl.classList.add('touch-lefty');
+  mobileControlsEl.style.setProperty('--touch-scale', String(s.controls.touchSize || 1.0));
+  mobileControlsEl.style.opacity = String(s.controls.touchOpacity ?? 0.85);
+  inputHelper.applySettings({
+    touchControls: s.controls.touchControls,
+    floatingJoystick: s.controls.floatingJoystick,
+    autoSprint: s.controls.autoSprint,
+    sensitivity: s.controls.sensitivity,
+    invertY: s.controls.invertY,
+  });
   if (controller) {
     controller.applyControlSettings({
       sensitivity: s.controls.sensitivity,
@@ -130,6 +140,8 @@ function applyAllSettings(s) {
     });
   }
   document.documentElement.style.filter = s.ui.colorblind === 'none' ? '' : `url(#cb-${s.ui.colorblind})`;
+  document.body.classList.toggle('cb-safe', s.ui.colorblind !== 'none');
+  document.body.classList.toggle('high-contrast', Boolean(s.ui.highContrast));
 }
 
 function buildWorldSavePayload() {
@@ -267,11 +279,12 @@ let wildlife = null;
 let buildings = null;
 const sound = new SoundManager();
 const staminaRef = { value: 100 };
-let toastTimer = null;
 let localVehicleId = null;
 let localSeat = null;
 let socket = null;
 let selfId = null;
+let reconnectToken = null;
+let lastMeasuredPing = 0;
 let worldTime = 8.0;
 let weather = 'clear';
 let currentQuality = 'auto';
@@ -310,11 +323,39 @@ window.addEventListener('resize', () => {
   composer.setSize(window.innerWidth, window.innerHeight);
 });
 
-function showToast(msg) {
-  toastEl.textContent = msg;
-  toastEl.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2200);
+const hudFeedback = new HudFeedback();
+const showToast = (msg) => hudFeedback.showToast(msg);
+const spawnPickupFly = (label) => hudFeedback.spawnPickupFly(label);
+const startWakeupProgress = () => hudFeedback.startWakeupProgress();
+const stopWakeupProgress = () => hudFeedback.stopWakeupProgress();
+
+const lobbyModal = new LobbyModal({
+  showToast,
+  getRoomCode: () => currentRoomCode,
+  getMode: () => currentMode,
+  getSelfId: () => selfId,
+  getSocket: () => socket,
+  getSurvival: () => survival,
+  getPing: () => lastMeasuredPing,
+});
+
+document.getElementById('btn-reconnect-now')?.addEventListener('click', () => {
+  if (socket && !socket.connected) socket.connect();
+  else if (socket?.connected && reconnectToken && currentRoomCode && currentRoomCode !== 'LOCAL') {
+    socket.emit(SOCKET_EVENTS.RECONNECT_ROOM, { code: currentRoomCode, reconnectToken });
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape') {
+    if (craftOverlay && !craftOverlay.hidden) craftOverlay.hidden = true;
+    if (lobbyModal.overlay && !lobbyModal.overlay.hidden) lobbyModal.toggle(false);
+    if (!document.getElementById('settings-overlay').hidden) settingsModal.close();
+  }
+});
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
 function renderHotbar() {
@@ -353,7 +394,8 @@ function renderCraftingMenu() {
     btn.textContent = r.needsFire && !nearFire ? 'Need Campfire' : 'Craft';
     btn.addEventListener('click', () => {
       const res = survival.craft(r.id, nearFire);
-      showToast(res.ok ? `Crafted ${res.name}!` : res.reason);
+      if (res.ok) spawnPickupFly(`+1 ${res.name}`);
+    showToast(res.ok ? `Crafted ${res.name}!` : res.reason);
       renderHotbar();
       renderCraftingMenu();
     });
@@ -365,8 +407,11 @@ function renderCraftingMenu() {
 function startWorld(seed, roomLabel, initialVehicles = null, roomData = null) {
   titleOverlay.hidden = true;
   wakeupOverlay.hidden = true;
+  stopWakeupProgress();
   endOverlay.hidden = true;
   hud.hidden = false;
+  hudFeedback.resetHp();
+  initOnboarding();
   hudRoom.textContent = roomLabel;
 
   const modeId = roomData?.mode || document.getElementById('select-mode').value || 'survival';
@@ -377,7 +422,8 @@ function startWorld(seed, roomLabel, initialVehicles = null, roomData = null) {
 
   world = new WorldGenerator(scene, seed);
   worldSim = createPhysicsWorld(seed);
-  controller = new PlayerController(camera, canvas, seed, worldSim);
+  controller = new PlayerController(camera, canvas, seed, worldSim, inputActions);
+  inputHelper.requestWakeLock();
   applyAllSettings(userSettings);
   localAvatar = new PlayerAvatar({ showNametag: false });
   scene.add(localAvatar.root);
@@ -426,6 +472,7 @@ function startWorld(seed, roomLabel, initialVehicles = null, roomData = null) {
 async function wakeServerAndConnect(actionFn) {
   titleError.hidden = true;
   wakeupOverlay.hidden = false;
+  startWakeupProgress();
 
   const customUrl = document.getElementById('input-server-url')?.value.trim() || userSettings.network.serverUrl || '';
   const baseUrl = customUrl ? customUrl.replace(/\/$/, '') : '';
@@ -439,10 +486,23 @@ async function wakeServerAndConnect(actionFn) {
   if (!socket) {
     socket = baseUrl ? io(baseUrl) : io();
     socket.on('connect', () => {
-      actionFn();
+      if (reconnectBannerEl) reconnectBannerEl.hidden = true;
+      if (reconnectToken && currentRoomCode && currentRoomCode !== 'LOCAL') {
+        socket.emit(SOCKET_EVENTS.RECONNECT_ROOM, { code: currentRoomCode, reconnectToken });
+      } else {
+        actionFn();
+      }
+    });
+    socket.on('disconnect', () => {
+      if (currentRoomCode && currentRoomCode !== 'LOCAL' && reconnectBannerEl) {
+        reconnectBannerEl.hidden = false;
+      }
     });
     socket.on(SOCKET_EVENTS.ROOM_JOINED, (data) => {
       selfId = data.selfId;
+      reconnectToken = data.reconnectToken || reconnectToken;
+      lobbyModal.setRoomState(data.room);
+      if (reconnectBannerEl) reconnectBannerEl.hidden = true;
       worldTime = data.room.worldTime;
       weather = data.room.weather;
       startWorld(data.room.seed, data.room.code, data.room.vehicles, data.room);
@@ -472,6 +532,7 @@ async function wakeServerAndConnect(actionFn) {
       controller?.setPosition(x, y, z);
     });
     socket.on(SOCKET_EVENTS.ROOM_STATE, (room) => {
+      lobbyModal.setRoomState(room);
       if (!vehicles) return;
       vehicles.syncFromRoom(room.vehicles, selfId);
       const me = room.players.find((p) => p.id === selfId);
@@ -482,6 +543,8 @@ async function wakeServerAndConnect(actionFn) {
     });
     socket.on(SOCKET_EVENTS.ROOM_ERROR, ({ message }) => {
       wakeupOverlay.hidden = true;
+      stopWakeupProgress();
+      showToast(message);
       titleError.textContent = message;
       titleError.hidden = false;
     });
@@ -528,10 +591,13 @@ async function wakeServerAndConnect(actionFn) {
       }
     });
     socket.on(SOCKET_EVENTS.NET_PONG, (ts) => {
-      hudPing.textContent = `${Math.round(performance.now() - ts)} ms`;
+      lastMeasuredPing = Math.max(0, Math.round(performance.now() - ts));
+      hudPing.textContent = `${lastMeasuredPing} ms`;
     });
     setInterval(() => {
-      if (socket?.connected) socket.emit(SOCKET_EVENTS.NET_PING, performance.now());
+      if (socket?.connected) {
+        socket.emit(SOCKET_EVENTS.NET_PING, { ts: performance.now(), lastPingMs: lastMeasuredPing });
+      }
     }, 2000);
   } else if (socket.connected) {
     actionFn();
@@ -631,10 +697,12 @@ function spawnSpearProjectile({ ownerId, x, y, z, yaw, pitch }) {
     life: 2.5,
   });
   sound.playThrow();
+  localAvatar?.triggerAction('attack');
 }
 
 function performGatherOrAttack() {
   if (!survival || !controller || !wildlife) return;
+  localAvatar?.triggerAction('gather');
   const equipped = survival.getEquippedItem();
   const dmg = equipped === 'spear' ? 28 : equipped === 'axe' ? 18 : 10;
 
@@ -656,6 +724,7 @@ function performGatherOrAttack() {
     if (hitAnimal.killed) {
       survival.hunts += 1;
       survival.addItem('raw_meat', 2);
+      spawnPickupFly('+2 Raw Meat');
       showToast(`Hunted ${hitAnimal.kind}! +2 Raw Meat`);
       renderHotbar();
     } else {
@@ -705,9 +774,11 @@ function performGatherOrAttack() {
         if (isTree) {
           survival.addItem('wood', 3);
           survival.addItem('plant', 1);
+          spawnPickupFly('+3 Wood, +1 Herbs');
           showToast('Tree felled! +3 Wood, +1 Herbs');
         } else {
           survival.addItem('stone', 3);
+          spawnPickupFly('+3 Stone');
           showToast('Rock mined! +3 Stone');
         }
         if (socket?.connected) {
@@ -743,17 +814,53 @@ function dropPingMarker() {
 }
 
 document.getElementById('btn-ping-marker').addEventListener('click', dropPingMarker);
-document.getElementById('m-btn-gather')?.addEventListener('pointerdown', (e) => { e.preventDefault(); performGatherOrAttack(); });
-document.getElementById('m-btn-jump')?.addEventListener('pointerdown', (e) => { e.preventDefault(); controller?.keys.add('Space'); });
-document.getElementById('m-btn-jump')?.addEventListener('pointerup', () => controller?.keys.delete('Space'));
-document.getElementById('m-btn-veh')?.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF' }));
+
+const bindTouchSimple = (id, fn) => {
+  document.getElementById(id)?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    fn();
+  });
+};
+
+bindTouchSimple('m-btn-veh-exit', () => inputActions.trigger('vehicle'));
+bindTouchSimple('m-q-craft', () => {
+  document.getElementById('touch-quick-drawer').hidden = true;
+  document.getElementById('btn-craft-toggle').click();
 });
-document.getElementById('m-btn-use')?.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyQ' }));
+bindTouchSimple('m-q-ping', () => {
+  document.getElementById('touch-quick-drawer').hidden = true;
+  dropPingMarker();
 });
+bindTouchSimple('m-q-cam', () => {
+  document.getElementById('touch-quick-drawer').hidden = true;
+  btnCamToggle.click();
+});
+bindTouchSimple('m-q-chat', () => {
+  document.getElementById('touch-quick-drawer').hidden = true;
+  document.getElementById('chat-box').classList.toggle('chat-open');
+  chatInput.focus();
+});
+bindTouchSimple('m-q-full', () => {
+  document.getElementById('touch-quick-drawer').hidden = true;
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+  else document.exitFullscreen?.();
+});
+bindTouchSimple('m-q-set', () => {
+  document.getElementById('touch-quick-drawer').hidden = true;
+  settingsModal.open();
+});
+
+const bindVehicleHold = (id, prop) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); inputActions[prop] = true; });
+  const off = () => { inputActions[prop] = false; };
+  el.addEventListener('pointerup', off);
+  el.addEventListener('pointercancel', off);
+};
+bindVehicleHold('m-btn-brake', 'brake');
+bindVehicleHold('m-btn-boost', 'boost');
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F3') {
@@ -947,34 +1054,100 @@ renderer.setAnimationLoop(() => {
       }
     }
 
-    // Virtual joystick & gamepad directional injection
+    // Virtual joystick & gamepad directional injection into unified InputActions
     const gp = inputHelper.pollGamepad(userSettings.controls.gamepadEnabled);
     if (inputHelper.joy.active) {
-      controller.keys.delete('KeyW'); controller.keys.delete('KeyS');
-      controller.keys.delete('KeyA'); controller.keys.delete('KeyD');
-      if (inputHelper.joy.y < -0.25) controller.keys.add('KeyW');
-      if (inputHelper.joy.y > 0.25) controller.keys.add('KeyS');
-      if (inputHelper.joy.x < -0.25) controller.keys.add('KeyA');
-      if (inputHelper.joy.x > 0.25) controller.keys.add('KeyD');
+      inputActions.moveX = inputHelper.joy.x;
+      inputActions.moveY = inputHelper.joy.y;
+      const mag = Math.hypot(inputHelper.joy.x, inputHelper.joy.y);
+      inputActions.sprint = inputActions.sprintToggled || (userSettings.controls.autoSprint && mag > 0.85) || mag > 0.88;
+      inputActions.throttle = -inputHelper.joy.y;
+      inputActions.steer = -inputHelper.joy.x;
     } else if (gp) {
-      if (gp.moveY < -0.2) controller.keys.add('KeyW'); else controller.keys.delete('KeyW');
-      if (gp.moveY > 0.2) controller.keys.add('KeyS'); else controller.keys.delete('KeyS');
-      if (gp.moveX < -0.2) controller.keys.add('KeyA'); else controller.keys.delete('KeyA');
-      if (gp.moveX > 0.2) controller.keys.add('KeyD'); else controller.keys.delete('KeyD');
+      inputActions.moveX = gp.moveX;
+      inputActions.moveY = gp.moveY;
+      inputActions.sprint = Boolean(gp.sprint || inputActions.sprintToggled);
+      inputActions.jumpHeld = Boolean(gp.jump);
       if (gp.lookX !== 0) controller.yaw -= gp.lookX * 2.2 * dt;
       if (gp.lookY !== 0) controller.pitch = THREE.MathUtils.clamp(controller.pitch - gp.lookY * 1.6 * dt, -1.25, 0.85);
+      if (gp.interact) inputActions.trigger('interact');
+      if (gp.use) inputActions.trigger('use');
+    } else {
+      inputActions.moveX = 0;
+      inputActions.moveY = 0;
+      inputActions.sprint = Boolean(inputActions.sprintToggled);
+      inputActions.throttle = 0;
+      inputActions.steer = 0;
+    }
+
+    // Consume action-layer presses (from touch, gamepad, or buttons)
+    if (inputActions.consume('interact')) performGatherOrAttack();
+    if (inputActions.consume('use')) {
+      const activeVeh = localVehicleId ? vehicles.vehicles.get(localVehicleId) : null;
+      const nearFire = buildings.isNearCampfire(controller.position);
+      const res = survival.useSelected(controller.position, controller.seed, nearFire, activeVeh, (placeType) => {
+        const rawX = controller.position.x - Math.sin(controller.yaw) * 3.6;
+        const rawZ = controller.position.z - Math.cos(controller.yaw) * 3.6;
+        const px = Math.round(rawX / 3.6) * 3.6;
+        const pz = Math.round(rawZ / 3.6) * 3.6;
+        const normal = worldSim.heightfield.sampleNormal(px, pz);
+        if (normal.y < 0.78) {
+          survival.addItem(placeType, 1);
+          showToast('Slope too steep to build here!');
+          return;
+        }
+        const structure = {
+          type: placeType,
+          x: px,
+          y: worldSim.heightfield.sampleHeight(px, pz),
+          z: pz,
+          rotY: Math.round(controller.yaw / (Math.PI / 2)) * (Math.PI / 2),
+        };
+        if (socket?.connected) socket.emit(SOCKET_EVENTS.STRUCTURE_PLACE, structure);
+        else buildings.addStructure({ ...structure, id: `local_${Date.now()}` });
+      });
+      if (res.msg) showToast(res.msg);
+      renderHotbar();
+    }
+    if (inputActions.consume('vehicle')) {
+      sound.init();
+      if (socket?.connected) {
+        const targetId = localVehicleId || vehicles.findNearestVehicle(controller.position)?.id;
+        if (targetId) socket.emit(SOCKET_EVENTS.VEHICLE_INTERACT, { vehicleId: targetId });
+      } else {
+        if (localVehicleId) {
+          const v = vehicles.vehicles.get(localVehicleId);
+          if (v) v.driverId = null;
+          localVehicleId = null;
+          localSeat = null;
+          vehicles.speed = 0;
+        } else {
+          const v = vehicles.findNearestVehicle(controller.position);
+          if (v) {
+            v.driverId = 'local';
+            localVehicleId = v.id;
+            localSeat = 'driver';
+          }
+        }
+      }
+    }
+    if (inputActions.consume('horn') && localVehicleId) {
+      const v = vehicles.vehicles.get(localVehicleId);
+      if (v) sound.playHorn(v.type);
     }
 
     let activeVehicle = localVehicleId ? vehicles.vehicles.get(localVehicleId) : null;
+    inputHelper.updateContext(Boolean(activeVehicle), activeVehicle?.type);
 
     if (activeVehicle && localSeat === 'driver') {
       const driveInfo = vehicles.stepLocalDriving(dt, localVehicleId, controller.keys, weather, staminaRef, (crashDmg) => {
         if (survival && survival.alive) {
           survival.hp = Math.max(0, survival.hp - crashDmg);
           if (survival.hp <= 0) survival.alive = false;
+          triggerHaptic([40, 30, 40]);
           showToast(`Crash! (-${crashDmg} HP)`);
         }
-      });
+      }, inputActions);
       const seatPos = vehicles.getSeatWorldPosition(localVehicleId, 'driver');
       if (seatPos) controller.setPosition(seatPos.x, seatPos.y, seatPos.z);
       controller.yaw = activeVehicle.mesh.rotation.y;
@@ -1039,7 +1212,14 @@ renderer.setAnimationLoop(() => {
     localAvatar.root.visible = controller.cameraMode === 'third' || Boolean(localVehicleId);
     localAvatar.root.position.copy(controller.position);
     localAvatar.root.rotation.y = activeVehicle ? activeVehicle.mesh.rotation.y : controller.yaw;
-    localAvatar.updateAnimation(dt, localVehicleId ? 'drive' : controller.anim);
+    const avatarAnim = (survival && !survival.alive)
+      ? 'death'
+      : localVehicleId
+        ? 'drive'
+        : (!controller.state.grounded && !controller.inWater)
+          ? 'jump'
+          : controller.anim;
+    localAvatar.updateAnimation(dt, avatarAnim);
 
     // Surface-based footsteps
     if (!localVehicleId && (controller.anim === 'walk' || controller.anim === 'sprint' || controller.anim === 'swim')) {
@@ -1107,14 +1287,7 @@ renderer.setAnimationLoop(() => {
         onBoat: activeVehicle?.type === 'boat',
       });
       staminaRef.value = survival.stamina;
-
-      barHp.style.width = `${survival.hp}%`;
-      barHunger.style.width = `${survival.hunger}%`;
-      barThirst.style.width = `${survival.thirst}%`;
-      barStamina.style.width = `${survival.stamina}%`;
-      hudTemp.textContent = userSettings.gameplay.units === 'imperial'
-        ? `${((survival.temperature * 9) / 5 + 32).toFixed(1)}°F`
-        : `${survival.temperature.toFixed(1)}°C`;
+      hudFeedback.updateVitals(survival, userSettings.gameplay.units, () => localAvatar?.triggerAction('hurt'));
       hudObjective.textContent = survival.getObjectiveText();
 
       if (!survival.alive && endOverlay.hidden) {
@@ -1135,11 +1308,7 @@ renderer.setAnimationLoop(() => {
     }
 
     drawMinimap();
-
-    const hrs = Math.floor(worldTime);
-    const mins = Math.floor((worldTime - hrs) * 60);
-    hudClock.textContent = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
-    hudWeather.textContent = weather.toUpperCase();
+    hudFeedback.updateClockAndWeather(worldTime, weather);
 
     if (now - lastAutosaveAt >= 20000) {
       lastAutosaveAt = now;

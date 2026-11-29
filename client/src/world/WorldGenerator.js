@@ -472,7 +472,7 @@ export class WorldGenerator {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <dithering_fragment>',
         `#include <dithering_fragment>
-         if (vCamDist > 62.0) discard;`
+         if (vCamDist < 1.15 || vCamDist > 62.0) discard;`
       );
     };
     this.maxGrassCount = grassPositions.length;
