@@ -1,0 +1,25 @@
+{
+  "name": "wild-forest",
+  "version": "1.0.0",
+  "description": "Wild Forest — Open-world 3D multiplayer island survival game (Three.js + Socket.IO + Vite)",
+  "main": "server/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "lan": "node server/index.js --lan",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

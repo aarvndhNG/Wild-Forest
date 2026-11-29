@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Wild Forest — 3D Multiplayer Island Survival</title>
+  <link rel="stylesheet" href="/src/styles/main.css" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Render Free-Tier Wake-Up / Loading Overlay -->
+  <div id="wakeup-overlay" class="overlay" hidden>
+    <div class="card">
+      <h2>WAKING WILD FOREST SERVER...</h2>
+      <p id="wakeup-status" class="muted">Connecting to server (Render free-tier instances can take ~30s to wake)...</p>
+    </div>
+  </div>
+
+  <!-- Title / Quick Join Overlay -->
+  <div id="title-overlay" class="overlay">
+    <div class="card">
+      <span class="badge">THREE.JS + SOCKET.IO</span>
+      <h1>WILD FOREST</h1>
+      <p class="muted">Open-world multiplayer island survival</p>
+
+      <div class="field">
+        <label for="input-name">Survivor Name</label>
+        <input id="input-name" type="text" maxlength="16" placeholder="ForestRunner" />
+      </div>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="select-mode">Game Mode</label>
+          <select id="select-mode">
+            <option value="survival">Survival (Endless)</option>
+            <option value="escape">Escape the Island</option>
+            <option value="story">Story / Missions</option>
+            <option value="peaceful">Peaceful / Explore</option>
+            <option value="hardcore">Hardcore</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="select-quality">Graphics Preset</label>
+          <select id="select-quality">
+            <option value="auto" selected>Auto</option>
+            <option value="low">Low (30+ FPS Mobile)</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="ultra">Ultra</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-create" class="btn btn-primary" type="button">New Room</button>
+        <button id="btn-solo" class="btn btn-secondary" type="button">Offline Explore</button>
+      </div>
+
+      <div class="btn-row" style="margin-top:8px">
+        <label class="inline-check"><input id="chk-pvp" type="checkbox" /> Enable PvP</label>
+        <button id="btn-open-settings-title" class="btn-mini" type="button">⚙ Settings</button>
+      </div>
+
+      <div class="divider"><span>OR JOIN ROOM / LAN</span></div>
+      <div class="join-row">
+        <input id="input-room-code" type="text" maxlength="5" placeholder="CODE" />
+        <input id="input-room-pass" type="password" maxlength="32" placeholder="Password (opt)" />
+        <button id="btn-join" class="btn btn-accent" type="button">Join</button>
+      </div>
+      <div class="field" style="margin-top:8px">
+        <input id="input-server-url" type="text" placeholder="Optional LAN / Server URL (e.g. http://192.168.1.42:3000)" />
+      </div>
+
+      <div class="divider"><span>SAVED WORLDS</span></div>
+      <div id="saved-worlds-list" class="saved-worlds"></div>
+      <div class="btn-row">
+        <button id="btn-import-world" class="btn-mini" type="button">Import World JSON</button>
+        <input id="file-import-world" type="file" accept=".json" hidden />
+      </div>
+      <p id="title-error" class="error-text" hidden></p>
+    </div>
+  </div>
+
+  <!-- Survival HUD -->
+  <div id="hud" hidden>
+    <div class="hud-top-left">
+      <div class="pill"><span class="lbl">ROOM</span><strong id="hud-room">LOCAL</strong></div>
+      <div class="pill"><span class="lbl">TIME</span><strong id="hud-clock">07:30</strong></div>
+      <div class="pill"><span class="lbl">WEATHER</span><strong id="hud-weather">CLEAR</strong></div>
+      <div class="pill"><strong id="hud-objective">Survive the Wild Forest</strong></div>
+    </div>
+
+    <div class="hud-top-right">
+      <canvas id="minimap" width="132" height="132"></canvas>
+      <div class="pill"><span id="hud-fps">60 FPS</span> · <span id="hud-ping">-- ms</span></div>
+      <div id="hud-vehicle" class="pill" hidden>
+        <strong id="hud-veh-name">BIKE</strong> · <span id="hud-veh-speed">0 km/h</span> · <span id="hud-veh-fuel">Fuel 100%</span>
+      </div>
+      <div class="hud-btn-row">
+        <button id="btn-ping-marker" class="btn-mini" type="button">Ping (G)</button>
+        <button id="btn-craft-toggle" class="btn-mini" type="button">Craft (C)</button>
+        <button id="btn-cam-toggle" class="btn-mini" type="button">Cam (V)</button>
+        <button id="btn-settings-toggle" class="btn-mini" type="button">⚙</button>
+      </div>
+    </div>
+
+    <div id="crosshair" class="crosshair">+</div>
+    <div id="toast-msg" class="toast" hidden></div>
+    <div id="interact-prompt" class="interact-prompt" hidden>[F] Enter Vehicle</div>
+
+    <!-- In-Game Chat -->
+    <div id="chat-box" class="chat-box">
+      <div id="chat-log" class="chat-log"></div>
+      <input id="chat-input" type="text" maxlength="140" placeholder="Press Enter to chat..." />
+    </div>
+
+    <!-- Mobile Virtual Joystick & Action Buttons -->
+    <div id="mobile-controls" class="mobile-controls" hidden>
+      <div id="touch-joystick" class="touch-joystick">
+        <div id="touch-knob" class="touch-knob"></div>
+      </div>
+      <div class="mobile-actions">
+        <button id="m-btn-gather" class="m-btn" type="button">GATHER</button>
+        <button id="m-btn-use" class="m-btn" type="button">USE</button>
+        <button id="m-btn-veh" class="m-btn" type="button">VEH</button>
+        <button id="m-btn-jump" class="m-btn" type="button">JUMP</button>
+      </div>
+    </div>
+
+    <!-- Bottom Left: Survival Bars -->
+    <div class="survival-bars">
+      <div class="bar-row"><span>HP</span><div class="bar-bg"><div id="bar-hp" class="bar-fill hp"></div></div></div>
+      <div class="bar-row"><span>FOOD</span><div class="bar-bg"><div id="bar-hunger" class="bar-fill hunger"></div></div></div>
+      <div class="bar-row"><span>WATER</span><div class="bar-bg"><div id="bar-thirst" class="bar-fill thirst"></div></div></div>
+      <div class="bar-row"><span>STAM</span><div class="bar-bg"><div id="bar-stamina" class="bar-fill stamina"></div></div></div>
+      <div class="bar-row"><span>TEMP</span><strong id="hud-temp">37.0°C</strong></div>
+    </div>
+
+    <!-- Bottom Center: Hotbar -->
+    <div id="hotbar" class="hotbar"></div>
+
+    <div class="hud-bottom-hint">
+      <strong>E / Click</strong> Gather &amp; Attack · <strong>Q</strong> Eat/Place · <strong>C</strong> Craft · <strong>F</strong> Vehicle · <strong>H</strong> Horn
+    </div>
+  </div>
+
+  <!-- Crafting Modal -->
+  <div id="craft-overlay" class="overlay" hidden>
+    <div class="card craft-card">
+      <div class="craft-head">
+        <h2>CRAFTING &amp; BUILDING</h2>
+        <button id="btn-craft-close" class="btn-mini" type="button">✕</button>
+      </div>
+      <p id="craft-bag-summary" class="muted"></p>
+      <div id="craft-list" class="craft-list"></div>
+    </div>
+  </div>
+
+  <!-- Death / Victory Modal -->
+  <div id="end-overlay" class="overlay" hidden>
+    <div class="card">
+      <h2 id="end-title">YOU PERISHED</h2>
+      <p id="end-desc" class="muted"></p>
+      <button id="btn-respawn" class="btn btn-primary" type="button">Respawn at Camp</button>
+    </div>
+  </div>
+
+  <!-- Full Settings Modal -->
+  <div id="settings-overlay" class="overlay" hidden>
+    <div class="card settings-card">
+      <div class="craft-head">
+        <h2>SETTINGS</h2>
+        <button id="btn-settings-close" class="btn-mini" type="button">✕</button>
+      </div>
+      <div id="settings-tabs" class="settings-tabs">
+        <button type="button" class="tab-btn active" data-tab="graphics">Graphics</button>
+        <button type="button" class="tab-btn" data-tab="audio">Audio</button>
+        <button type="button" class="tab-btn" data-tab="gameplay">Gameplay</button>
+        <button type="button" class="tab-btn" data-tab="controls">Controls</button>
+        <button type="button" class="tab-btn" data-tab="network">Network</button>
+        <button type="button" class="tab-btn" data-tab="ui">Interface</button>
+      </div>
+      <div id="settings-body" class="settings-body"></div>
+      <div class="btn-row" style="margin-top:12px">
+        <button id="btn-save-world" class="btn btn-secondary" type="button">Save &amp; Export World</button>
+        <button id="btn-reset-settings" class="btn btn-secondary" type="button">Reset Defaults</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
